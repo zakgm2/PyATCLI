@@ -60,6 +60,10 @@
   New engine operation `compute.trace`: a recording's normalized signal, to pick the region on. Provenance records and the methods paragraph say which
   was used. Additive to the engine protocol.
 
+  **A registry of data formats, step 1** (`sources/formats.py`). One `register_format(...)` call per format says how to recognise it (a folder, or a
+  single file) and which reader opens it; TDT and Oxysoft are declared there, with the detection tests `detect_format` and `detect_format_file` have always
+  made. Nothing reads it yet, so nothing changes for a user; `tests/test_formats.py` checks it recognises exactly what they recognise.
+
 ---
 
 ## Version 2026.11.22 — PyATCLI:
