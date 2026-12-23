@@ -60,10 +60,11 @@
   New engine operation `compute.trace`: a recording's normalized signal, to pick the region on. Provenance records and the methods paragraph say which
   was used. Additive to the engine protocol.
 
-  **A registry of data formats, steps 1 and 2** (`sources/formats.py`). One `register_format(...)` call per format says how to recognise it (a folder, or a
+  **A registry of data formats, steps 1 to 3** (`sources/formats.py`). One `register_format(...)` call per format says how to recognise it (a folder, or a
   single file) and which reader opens it; TDT and Oxysoft are declared there, with the detection tests `detect_format` and `detect_format_file` have always
   made. `detect_format` and `detect_format_file` now read it (`DataFormat` and their answers are as before, so nothing changes for a user), and
-  `tests/test_formats.py` checks both against a frozen copy of the old detection. Loading, `files.inspect` and `recording.py` follow in later steps.
+  `load_dataset` and `load_dataset_file` look the format up there too instead of branching on it (`fmt` may now also be a format's name), and
+  `tests/test_formats.py` checks the detection against a frozen copy of the old one. `files.inspect` and `recording.py` follow in a later step.
 
 ---
 

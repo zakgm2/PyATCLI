@@ -8,8 +8,8 @@ This file only routes (design rule 1): the detection tests below are the ones `d
 have always made, copied unchanged, and each entry's readers are the existing ones in `load.py`, called when needed (they are not imported
 here, so loading this module never imports a reader or its optional package).
 
-Step 1 of the format registry: nothing else in the library reads this yet. `tests/test_formats.py` checks that it recognises exactly what
-`dataset.detect_format` and `detect_format_file` recognise.
+`dataset.detect_format` / `detect_format_file` and `load.load_dataset` / `load_dataset_file` read it. `tests/test_formats.py` checks that it recognises
+exactly what the detection before it recognised.
 
     name        the format's name: the same string as `Dataset.source_format` and a recording's `cache["source"]` ("TDT", "Oxysoft"), so
                 saved files and the engine contract do not change
@@ -124,14 +124,15 @@ def _is_oxysoft_file(file_path: str) -> bool:
     return file_path.lower().endswith('.txt') and _has_oxysoft_marker(file_path)
 
 
-def _read_oxysoft_folder(folder_path: str, folder_name: str, **options):
+def _read_oxysoft_folder(folder_path: str, folder_name: str, progress=None, **_other_formats_options):
+    # an option of another format (TDT's regression_method) is ignored, as load_dataset has always said
     from .load import load_oxysoft
-    return load_oxysoft(folder_path, folder_name, **options)
+    return load_oxysoft(folder_path, folder_name, progress=progress)
 
 
-def _read_oxysoft_file(file_path: str, **options):
+def _read_oxysoft_file(file_path: str, progress=None, **_other_formats_options):
     from .load import load_oxysoft_file
-    return load_oxysoft_file(file_path, **options)
+    return load_oxysoft_file(file_path, progress=progress)
 
 
 register_format("Oxysoft", "oxysoft", 20, _is_oxysoft_folder, _read_oxysoft_folder, _is_oxysoft_file, _read_oxysoft_file)

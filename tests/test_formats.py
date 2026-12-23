@@ -8,8 +8,11 @@ import os
 import tempfile
 import unittest
 
+from unittest import mock
+
 from PyATCLI.sources import formats
-from PyATCLI.sources.dataset import DataFormat, detect_format, detect_format_file
+from PyATCLI.sources.dataset import DataFormat, Dataset, detect_format, detect_format_file
+from PyATCLI.sources.load import load_dataset, load_dataset_file
 
 OXYSOFT_TEXT = "Header line\nDatafile sample rate:\t10\nmore\n"
 NAMES = {DataFormat.TDT: "TDT", DataFormat.OXYSOFT: "Oxysoft", DataFormat.UNKNOWN: None}
@@ -129,6 +132,61 @@ class FormatRegistryParity(unittest.TestCase):
         with self.assertRaises(ValueError):
             formats.register_format("Half", "half", 99, lambda p: False, lambda *a: None, detect_file=lambda p: False)
         self.assertNotIn("Half", formats.FORMATS)
+
+
+class LoadingThroughTheRegistry(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        before = dict(formats.FORMATS)
+        self.addCleanup(lambda: (formats.FORMATS.clear(), formats.FORMATS.update(before)))
+
+    def test_a_folder_nothing_recognises_is_refused_in_words(self):
+        with self.assertRaisesRegex(ValueError, "Could not identify a supported data format in"):
+            load_dataset(self._tmp.name)
+        with self.assertRaisesRegex(ValueError, "Could not identify a supported data format in"):
+            load_dataset(self._tmp.name, fmt=DataFormat.UNKNOWN)
+
+    def test_a_file_nothing_recognises_is_refused_in_words(self):
+        path = _write(self._tmp.name, "notes.txt", "just notes\n")
+        with self.assertRaisesRegex(ValueError, "Unrecognised file format"):
+            load_dataset_file(path)
+
+    def test_an_unknown_format_name_is_refused_in_words(self):
+        with self.assertRaisesRegex(ValueError, "Unknown data format 'Nope'"):
+            load_dataset(self._tmp.name, fmt="Nope")
+
+    def test_one_declaration_is_all_a_new_format_needs(self):
+        """The point of the registry: a format declared with one register_format call is found and loaded by load_dataset and load_dataset_file."""
+        seen = {}
+
+        def read_folder(path, name, progress=None, **options):
+            seen["folder"] = (path, name, options)
+            return Dataset(source_format="Fake", folder_path=path, folder_name=name)
+
+        def read_file(path, progress=None, **options):
+            seen["file"] = path
+            return Dataset(source_format="Fake", folder_path=os.path.dirname(path), folder_name="f")
+
+        formats.register_format("Fake", "fake", 5, lambda p: os.path.exists(os.path.join(p, "fake.marker")), read_folder,
+                                lambda p: p.endswith(".fake"), read_file)
+        folder = os.path.join(self._tmp.name, "rec")
+        os.mkdir(folder)
+        _write(folder, "fake.marker")
+        self.assertEqual(load_dataset(folder).source_format, "Fake")
+        self.assertEqual(seen["folder"], (folder, "rec", {"regression_method": "ols"}))
+        self.assertEqual(load_dataset(folder, fmt="Fake").source_format, "Fake")
+        path = _write(self._tmp.name, "x.fake")
+        self.assertEqual(load_dataset_file(path).source_format, "Fake")
+        self.assertEqual(seen["file"], path)
+
+    def test_an_oxysoft_folder_loads_without_the_tdt_option(self):
+        """regression_method is TDT's; an Oxysoft load given it (as load_dataset always passed it) must not choke."""
+        folder = os.path.join(self._tmp.name, "ox")
+        os.mkdir(folder)
+        with mock.patch("PyATCLI.sources.load.load_oxysoft", return_value="loaded") as reader:
+            self.assertEqual(load_dataset(folder, fmt=DataFormat.OXYSOFT, regression_method="huber"), "loaded")
+        reader.assert_called_once_with(folder, "ox", progress=None)
 
 
 if __name__ == "__main__":

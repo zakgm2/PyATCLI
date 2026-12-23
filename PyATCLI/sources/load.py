@@ -26,7 +26,16 @@ from typing import Optional
 import numpy as np
 
 from . import processing_TDT, processing_oxysoft
-from .dataset import Dataset, DataFormat, detect_format, detect_format_file
+from . import formats
+from .dataset import Dataset, DataFormat
+
+
+def _format_name(fmt) -> Optional[str]:
+    """The registry's name (formats.py) for what a caller passed as *fmt*: a DataFormat member, or the name itself ("TDT", "Oxysoft", or a
+    format declared later). None for DataFormat.UNKNOWN."""
+    if isinstance(fmt, DataFormat):
+        return {DataFormat.TDT: "TDT", DataFormat.OXYSOFT: "Oxysoft"}.get(fmt)
+    return formats.get(fmt).name
 
 
 def load_dataset_file(file_path: str, progress=None) -> Dataset:
@@ -35,17 +44,17 @@ def load_dataset_file(file_path: str, progress=None) -> Dataset:
     progress : None, True or callable(fraction, message)
         Progress reporting; see PyATCLI.progress.
     """
-    fmt = detect_format_file(file_path)
-    if fmt == DataFormat.OXYSOFT:
-        return load_oxysoft_file(file_path, progress=progress)
-    raise ValueError(f"Unrecognised file format: {file_path}")
+    name = formats.detect_file_format(file_path)
+    if name is None:
+        raise ValueError(f"Unrecognised file format: {file_path}")
+    return formats.get(name).read_file(file_path, progress=progress)
 
 
 def load_dataset(folder_path: str, fmt: Optional[DataFormat] = None,
                   regression_method: str = "ols", progress=None) -> Dataset:
     """
     Load a recording folder and return a Dataset.
-    If *fmt* is None, detect_format() is called automatically.
+    If *fmt* is None, the registry (formats.py) is asked which format the folder is. *fmt* may be a DataFormat or a registered format's name.
 
     regression_method : {"ransac", "huber", "ols"}
         TDT-only — forwarded to load_tdt()/process_tdt_folder() for the
@@ -56,18 +65,13 @@ def load_dataset(folder_path: str, fmt: Optional[DataFormat] = None,
     """
     folder_name = os.path.basename(folder_path.rstrip('/\\'))
 
-    if fmt is None:
-        fmt = detect_format(folder_path)
-
-    if fmt is DataFormat.TDT:
-        return load_tdt(folder_path, folder_name, regression_method=regression_method, progress=progress)
-    elif fmt is DataFormat.OXYSOFT:
-        return load_oxysoft(folder_path, folder_name, progress=progress)
-    else:
+    name = formats.detect_folder_format(folder_path) if fmt is None else _format_name(fmt)
+    if name is None:
         raise ValueError(
             f"Could not identify a supported data format in: {folder_path}\n"
             "Expected TDT proprietary files (.Tbk/.tev/…) or an Oxysoft .txt export."
         )
+    return formats.get(name).read_folder(folder_path, folder_name, regression_method=regression_method, progress=progress)
 
 
 # ---------------------------------------------------------------------------
