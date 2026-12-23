@@ -103,9 +103,11 @@ class TestParameters(unittest.TestCase):
             self.assertTrue(d["summary"], kind)
             self.assertTrue(all(p["doc"] for p in d["parameters"]), kind)
         names = [p["name"] for p in info["event_peth"]["parameters"]]
-        self.assertEqual(names, ["event", "pre_s", "post_s", "bin_s", "selected_trials", "event_times"])
+        self.assertEqual(names, ["event", "pre_s", "post_s", "bin_s", "selected_trials", "event_times",
+                                 "time_cluster", "time_bootstrap", "time_alpha", "time_cluster_p", "time_permutations", "time_resamples",
+                                 "time_consecutive_s", "time_seed", "events"])
         self.assertTrue(next(p for p in info["event_peth"]["parameters"] if p["name"] == "event")["required"])
-        self.assertEqual([p["name"] for p in info["event_compare"]["parameters"]], ["events", "event_groups", "pre_s", "post_s", "bin_s"])
+        self.assertEqual([p["name"] for p in info["event_compare"]["parameters"]], ["events", "event_groups", "single_times", "pre_s", "post_s", "bin_s"])
         self.assertEqual(list(info["event_compare"]["tables"]), ["traces", "summary"])
 
     def test_names_are_a_list_or_one_name_and_are_never_split_on_commas(self):
@@ -247,6 +249,29 @@ class TestEventPeth(unittest.TestCase):
         self.c = make_cache()
         self.y = self.c["signals"]["normalized"]["y"]
 
+    def test_differently_named_events_are_averaged_together_as_one(self):
+        self.c["markers"] += [{"time": t, "label": "Cue", "color": "red", "fontsize": 8} for t in (65.0, 140.0)]   # 140 s: an instant L1P¹ has too
+        r = A.run_analysis("event_peth", self.c, {"event": "press or cue", "events": ["L1P¹", "Cue"], "pre_s": 10, "post_s": 20})
+        pooled = sorted(set(EVENTS) | {65.0})
+        res, m, sel, mean, sem = self.expected(event_times=pooled)
+        assert_array_equal(r.tables["zscore"]["z_score"].to_numpy(), mean)
+        self.assertEqual((r.summary["n_events"], r.summary["n_trials"]), (6, 6))
+        self.assertEqual(r.parameters["event"], "press or cue")
+        self.assertEqual(r.parameters["event_times"], pooled)
+        again = A.run_analysis("event_peth", {**self.c, "markers": [], "detected_markers": []}, r.parameters)     # a record needs no markers
+        pd.testing.assert_frame_equal(again.tables["zscore"], r.tables["zscore"])
+        with self.assertRaisesRegex(A.ParameterError, "no event named 'Nope'"):
+            A.run_analysis("event_peth", self.c, {"event": "x", "events": ["L1P¹", "Nope"]})
+        with self.assertRaisesRegex(A.ParameterError, "at least one event"):
+            A.run_analysis("event_peth", self.c, {"event": "x", "events": []})
+
+    def test_pooled_events_say_where_each_time_came_from(self):
+        pooled = pl.pool_events({"a": [3.0, 1.0], "b": [2.0, 3.0], "c": [9.0]}, ["b", "a", "b"])
+        self.assertEqual(pooled, {1.0: ["a"], 2.0: ["b"], 3.0: ["b", "a"]})
+        self.assertEqual(list(pooled), [1.0, 2.0, 3.0])
+        self.assertEqual(pl.pooled_event_name(["a", "b", "a"]), "a + b")
+        self.assertEqual(pl.pooled_event_name(["a", "b", "c", "d", "e"]), "a + b + 3 more")
+
     def expected(self, event_times=EVENTS, pre=10.0, post=20.0, bin_s=1.0, selected=None):
         res = compute_event_zscore_peth(self.c["x"], smooth_signal(self.y, self.c["fs"]), event_times, pre, post)
         m = res["trial_matrix"]
@@ -275,6 +300,63 @@ class TestEventPeth(unittest.TestCase):
         self.assertEqual(pk.iloc[0]["Peak Amplitude"], peri["per_trial"][0]["peak_amplitude"])
         self.assertEqual(pk.iloc[-1]["Peak Amplitude"], compute_peri_event_from_trace(res["time_axis"], mean, 20.0, 2.0)["peak_amplitude"])
         self.assertEqual(r.summary["group_peak"], pk.iloc[-1]["Peak Amplitude"])
+
+    def test_the_time_resolved_tests_are_asked_for_and_leave_everything_else_as_it_was(self):
+        plain = A.run_analysis("event_peth", self.c, {"event": "L1P¹", "pre_s": 10, "post_s": 20})
+        asked = A.run_analysis("event_peth", self.c, {"event": "L1P¹", "pre_s": 10, "post_s": 20, "time_cluster": True, "time_bootstrap": True,
+                                                       "time_alpha": 0.1})
+        self.assertEqual([t for t in plain.tables if t.startswith("time_")], [])
+        self.assertNotIn("time_methods", plain.summary)
+        for name, table in plain.tables.items():
+            pd.testing.assert_frame_equal(asked.tables[name], table)
+        res, m, sel, mean, sem = self.expected()
+        found = asked.tables["time_clusters"].query("significant")
+        self.assertEqual(len(found), 1)
+        self.assertEqual((found["sign"].iloc[0], found["p"].iloc[0]), (1, 2 / 32))                      # 5 trials: 2 of 32 sign flips
+        self.assertGreaterEqual(found["start_s"].iloc[0], 0.0)                                          # the baseline (before the event) is not tested
+        self.assertLess(found["start_s"].iloc[0], 0.2)
+        band = asked.tables["time_band"]
+        assert_array_equal(band["time_from_event_s"].to_numpy(), res["time_axis"])
+        assert_allclose(band["mean"].to_numpy(), mean, rtol=1e-12)
+        self.assertFalse(band.query("time_from_event_s < 0")["sustained"].any())
+        self.assertTrue(band.query("0.5 < time_from_event_s < 2")["sustained"].all())
+        self.assertEqual(asked.parameters["time_consecutive_s"], 0.5)                                    # the 0.5 s smoothing window
+        self.assertEqual(list(asked.tables["time_tests"]["procedure"]), ["cluster permutation", "bootstrap"])
+        self.assertEqual(asked.summary["time_significant_clusters"], 1)
+        self.assertIn("trials as the units", asked.summary["time_methods"])
+        self.assertIn("at least 0.5 s", asked.summary["time_methods"])
+        again = A.run_analysis("event_peth", self.c, asked.parameters)
+        for name, table in asked.tables.items():
+            pd.testing.assert_frame_equal(again.tables[name], table)
+
+    def test_too_few_trials_for_the_level_asked_for_is_said(self):
+        r = A.run_analysis("event_peth", self.c, {"event": "L1P¹", "pre_s": 10, "post_s": 20, "time_cluster": True, "time_bootstrap": True})
+        said = " ".join(r.notes)
+        self.assertIn("with 5 trials the cluster test cannot go below p = 0.0625", said)
+        self.assertIn("no bootstrap interval from fewer than 6 trials (there are 5)", said)
+        self.assertNotIn("time_band", r.tables)
+        self.assertFalse(r.tables["time_clusters"]["significant"].any())
+        three = A.run_analysis("event_peth", self.c, {"event": "L1P¹", "pre_s": 10, "post_s": 20, "time_cluster": True, "selected_trials": [1, 2, 4]})
+        self.assertEqual(int(three.tables["time_tests"]["n"].iloc[0]), 3)
+        self.assertEqual(float(three.tables["time_tests"]["p_smallest"].iloc[0]), 0.25)
+
+    def test_the_time_tested_follows_the_z_score_baseline(self):
+        c = make_cache()
+        c["pipeline"] = {"zscore.baseline_start_s": -8.0, "zscore.baseline_end_s": -3.0}
+        r = A.run_analysis("event_peth", c, {"event": "L1P¹", "pre_s": 10, "post_s": 20, "time_bootstrap": True, "time_alpha": 0.1,
+                                             "time_consecutive_s": 0.0})
+        band = r.tables["time_band"]
+        inside = band.query("-8 <= time_from_event_s < -3")
+        self.assertFalse(inside["sustained"].any())
+        outside = band.query("time_from_event_s < -8 or time_from_event_s >= -3")
+        assert_array_equal(outside["sustained"].to_numpy(), outside["excludes_zero"].to_numpy())
+
+    def test_settings_that_cannot_be_used_are_refused(self):
+        for params, why in (({"time_cluster": True, "time_cluster_p": 2}, "cluster-forming"), ({"time_bootstrap": True, "time_alpha": 0}, "time_alpha"),
+                            ({"time_cluster": True, "time_permutations": 5}, "permutations")):
+            with self.assertRaisesRegex(A.ParameterError, why):
+                A.run_analysis("event_peth", self.c, {"event": "L1P¹", **params})
+        A.run_analysis("event_peth", self.c, {"event": "L1P¹", "time_cluster_p": 2})              # not asked for: not looked at
 
     def test_trial_numbers_are_one_based_with_each_trials_own_event_time(self):
         r = A.run_analysis("event_peth", self.c, {"event": "L1P¹", "pre_s": 10, "post_s": 20})
@@ -418,7 +500,7 @@ class TestRecordingOverview(unittest.TestCase):
         self.assertAlmostEqual(z.std(), 1.0, places=9)
         self.assertEqual(r.summary["zscore_mean"], float(dff.mean()))
         self.assertEqual(r.summary["zscore_sd"], float(dff.std()))
-        self.assertEqual(r.parameters, {"signal": "normalized", "method": "standard", "max_points": 0, "panels": None})
+        self.assertEqual(r.parameters, {"signal": "normalized", "method": "standard", "max_points": 0, "panels": None, "ratios": False})
         self.assertEqual(r.summary["panels"], ["Control", "Signal", "Control Fit", "Z-Score", "ΔF/F"])
         self.assertEqual(r.summary["available_panels"], r.summary["panels"])
 
@@ -508,6 +590,49 @@ class TestRecordingOverview(unittest.TestCase):
                  "y_columns": {"left": rng.standard_normal(500), "right": rng.standard_normal(500) + 3}}
         t = A.run_analysis("recording_overview", cache, {"panels": ["Z-Score (right)", "left"]}).tables["overview"]
         self.assertEqual(list(t.columns), ["time_s", "Z-Score (right)", "left"])
+
+    def test_ratios_only_when_asked_for(self):
+        plain = self.run_it()
+        self.assertNotIn("ratio_medians", plain.summary)
+        r = self.run_it(ratios=True)
+        t = r.tables["overview"]
+        self.assertEqual(list(t.columns), [*plain.tables["overview"].columns, "Signal / Control", "Signal / Control Fit"])
+        pd.testing.assert_frame_equal(t[list(plain.tables["overview"].columns)], plain.tables["overview"])      # nothing else changes
+        assert_allclose(t["Signal / Control"].to_numpy(), t["Signal"].to_numpy() / t["Control"].to_numpy(), rtol=1e-15)
+        assert_allclose(t["Signal / Control Fit"].to_numpy(), t["Signal"].to_numpy() / t["Control Fit"].to_numpy(), rtol=1e-15)
+        self.assertEqual(r.summary["ratio_medians"]["Signal / Control"], float(np.median(t["Signal / Control"])))
+        self.assertEqual(r.notes, [])                                                          # the light was on all the way
+
+    def test_a_ratio_is_left_empty_where_the_light_is_off(self):
+        for signal in self.c["signals"].values():
+            signal["y"] = signal["y"].copy()
+        for key in ("isosbestic", "main_driver"):
+            self.c["signals"][key]["y"][:1000] *= 0.001                                        # 10 s of dark at the start
+        r = self.run_it(ratios=True)
+        v = r.tables["overview"]["Signal / Control"].to_numpy()
+        self.assertTrue(np.isnan(v[:1000]).all())
+        self.assertTrue(np.isfinite(v[1000:]).all())
+        self.assertEqual(len(r.notes), 1)
+        self.assertIn("Signal / Control for 10.0 s", r.notes[0])
+        self.assertAlmostEqual(r.summary["ratio_medians"]["Signal / Control"], float(np.median(v[1000:])), places=12)
+
+    def test_thinned_ratios_keep_their_extremes_and_their_gaps(self):
+        for key in ("isosbestic", "main_driver"):
+            self.c["signals"][key]["y"] = self.c["signals"][key]["y"].copy()
+        self.c["signals"]["main_driver"]["y"][[7_001, 15_003]] = [25.0, 4.0]                   # one high and one low sample of the ratio
+        self.c["signals"]["isosbestic"]["y"][4_000:5_000] = 0.0                                # a gap
+        full = self.run_it(ratios=True).tables["overview"]["Signal / Control"]
+        t = self.run_it(ratios=True, max_points=2000).tables["overview"]
+        self.assertLess(len(t), 6000)
+        self.assertEqual((t["Signal / Control"].max(), t["Signal / Control"].min()), (full.max(), full.min()))
+        self.assertTrue(t["Signal / Control"][(t["time_s"] >= 40) & (t["time_s"] < 50)].isna().all())
+
+    def test_only_the_ratios_of_the_panels_that_are_kept(self):
+        t = self.run_it(ratios=True, panels=["Signal", "Control"]).tables["overview"]
+        self.assertEqual(list(t.columns), ["time_s", "Signal", "Control", "Signal / Control"])
+        c, _ = overview_cache(control=False)
+        t = A.run_analysis("recording_overview", c, {"ratios": True}).tables["overview"]
+        self.assertEqual([col for col in t.columns if " / " in col], [])
 
     def test_a_flat_trace_has_a_zscore_of_zero_and_says_so(self):
         self.c["signals"]["normalized"]["y"] = np.full(20_000, 0.25)

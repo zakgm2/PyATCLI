@@ -5,6 +5,8 @@ ops/compute.py — the building blocks a window draws from, where `run` (analysi
     compute.peaks        Peak Finder: significant peaks of the whole recording, or the one nearest each of some events (and, with
                          n_shuffles, how often a peak turns up near shifted copies of the events by chance: `null` per event type,
                          with `p_count_holm` across the types)
+    compute.trace        the normalized signal as the recording opens (saved splices applied), for a window that lets a stretch of it be picked
+                         without opening it to keep: time and values, the splices, the pipeline options it was processed with
 
 Both work on the recording's normalized signal (the corrected dF/F for TDT), smoothed, exactly as the app's windows do, and name the
 recording as `run` does ({"id": ...} for one the engine holds, or a path). Arrays come back as .npy files to map (engine/wire.py): a
@@ -19,7 +21,7 @@ from ..analysis.peak_finder import (
     DEFAULT_START_BUFFER_S, find_peak_near_events, find_significant_peaks, holm_adjust, peak_scan_summary, shuffle_null_near_events,
 )
 from ..analysis.shared import smooth_for
-from ..pipeline import options_of
+from ..analysis.zscore_peth import zscore_options
 from ..progress import Plan
 from ..recording import normalized_signal
 from . import OpError, operation
@@ -61,8 +63,18 @@ def event_peth(ctx, *, recording, event_times, pre, post, num_bins=300, load=Non
     plan = Plan(ctx.progress(), [("Smoothing the signal", 10), ("Aligning trials", 90)])
     plan.begin("Smoothing the signal")
     clean = smooth_for(cache, y)
-    result = compute_event_zscore_peth(cache["x"], clean, times, pre, post, num_bins=int(num_bins), progress=plan.sub("Aligning trials"), options=options_of(cache))
+    result = compute_event_zscore_peth(cache["x"], clean, times, pre, post, num_bins=int(num_bins), progress=plan.sub("Aligning trials"),
+                                       options=zscore_options(cache))
     return {"signal": key, "label": label, "result": arrays_wire(ctx, result, "event_peth")}
+
+
+@operation("compute.trace", "the normalized signal of a recording as it opens (saved splices applied), to pick a stretch of it on", result=["signal", "label", "splices", "pipeline", "result"])
+def trace(ctx, *, recording, load=None):
+    loaded, _ = open_recording(ctx, recording, load)
+    cache = loaded["cache"]
+    key, label, y = normalized_signal(cache)
+    return {"signal": key, "label": label, "splices": [dict(s) for s in cache.get("applied_splices") or []],
+            "pipeline": dict(cache.get("pipeline") or {}), "result": arrays_wire(ctx, {"x": cache["x"], "y": y}, "trace")}
 
 
 @operation("compute.peaks", "Peak Finder: significant peaks of the whole recording (scope whole), or the peak nearest each event (scope events)", result=["signal", "label"])
@@ -92,7 +104,7 @@ def peaks(ctx, *, recording, scope, z_threshold, include_troughs=False, min_dist
     plan = Plan(ctx.progress(), stages)
     plan.begin("Smoothing the signal")
     clean = smooth_for(cache, y)
-    options = options_of(cache)
+    options = zscore_options(cache) if scope == "events" else None
     plan.begin("Searching for peaks")
     if scope == "whole":
         found = find_significant_peaks(cache["x"], clean, z_threshold=z_threshold, min_distance_sec=float(min_distance_s),

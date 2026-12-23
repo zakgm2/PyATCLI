@@ -35,6 +35,9 @@ Install: `pip install PyATCLI` (called PhysicsLibrary — PyPI `ZaksPhysicsLibra
 * [Output folders](#output-folders)
 * [Markers](#markers)
 * [Group analysis](#group-analysis)
+
+  * [The design: subjects, factors, sessions](#the-design-subjects-factors-sessions)
+  * [Comparing a factor's levels, and the sessions](#comparing-a-factors-levels-and-the-sessions)
 * [Curve-fit models](#curve-fit-models)
 * [Running analyses by name](#running-analyses-by-name)
 * [Provenance records](#provenance-records)
@@ -590,6 +593,26 @@ seconds: `"0.0-1.0"`, `"1.0-2.0"`, ... Each edge is written with the fewest deci
 and no two bins share a name. The `event_peth` and `event_compare` tables use them
 for their `Bin <range>s Mean` columns.
 
+### Time-resolved tests: where in time a response differs
+
+`analysis/timewise.py`. Used by `event_peth` (`time_cluster`, `time_bootstrap`) and by group analysis (`GroupSpec.time_tests`); usable on any traces.
+
+| function | what it does |
+|---|---|
+| `cluster_test(members, time, groups=None, tested=None, cluster_p=0.05, permutations=10000, seed=0) -> dict` | a cluster-based permutation test (Maris & Oostenveld 2007) of one family. `members` is members x units x time (the same units for each member, NaN rows where a unit has none) or units x time. Without `groups` the traces (or paired differences) are tested against zero by flipping the signs of whole units; with `groups` (True for the first group) by dealing the units into the two groups again. A cluster is a stretch of neighbouring time points whose t passes the two-sided `cluster_p` on one side; its p is the share of arrangements whose largest cluster mass (sum of \|t\|), over all tested times and members, is as large. Exact where there are no more arrangements than `permutations`. Returns `clusters` (`member`, `first`, `last`, `start_s`, `end_s`, `sign`, `mass`, `p`), `sizes`, `tested_members`, `n_arrangements`, `exact` and `p_smallest` per member (2/2^n against zero; 2/70 for 4 against 4) |
+| `bootstrap_interval(units, alpha=0.05, resamples=5000, seed=0) -> dict \| None` | the mean of units x time and its expanded percentile bootstrap interval (Hesterberg 2015): `n`, `mean`, `lower`, `upper`. `None` with fewer than `least_units(alpha)` units (6 at 0.05): a percentile interval lies within the units' range, so with fewer it excludes zero by chance more often than `alpha` |
+| `bootstrap_periods(units, time, tested=None, alpha=0.05, resamples=5000, consecutive_s=0.0, seed=0) -> dict \| None` | the interval, `excludes_zero` and `sustained` (booleans) and `periods`: where it stayed on one side of zero, at tested times, for at least `consecutive_s` (the consecutive-threshold rule of Jean-Richard-dit-Bressel, Clifford & McNally 2020) |
+| `TimeTests(cluster=False, bootstrap=False, cluster_p=0.05, permutations=10000, resamples=5000, consecutive_s=None, seed=0)` | which tests and how; `problems()`, `to_dict()` (only what is not a default), `from_dict()` |
+| `auto_consecutive_s(smooth_s, cutoff_hz) -> float` | the consecutive threshold taken when none is given: the longer of the smoothing window and one period of the low-pass cutoff |
+| `periods_text(periods) -> str` | `"0.24 to 3.36 s above (p = 0.0286)"` |
+
+`event_peth` with `time_cluster` or `time_bootstrap` tests the mean of the checked trials against zero at the times outside the z-score baseline (the pipeline's
+`zscore.baseline_start_s` / `_end_s`; by default everything from the event on), with the trials as units: tables `time_tests`, `time_clusters` and `time_band`,
+`summary["time_methods"]` for a methods section, and the consecutive threshold used in the recorded parameters. The same is `event_time_tests(time_axis,
+trial_matrix, pre, settings, alpha=0.05, options=None)`, which returns `{"tables", "clusters", "band", "summary", "notes", "consecutive_s"}` for any trials. Other parameters: `time_alpha` (0.05),
+`time_cluster_p`, `time_permutations`, `time_resamples`, `time_consecutive_s`, `time_seed`. Trials of one recording are the units, so the p values speak
+about that recording's trials, not about other animals.
+
 ---
 
 ## Non-destructive splicing
@@ -649,11 +672,14 @@ how many splices took effect).
 |-|-|-|
 |`motion.fit_start_s`, `motion.fit_end_s`|`None`|fit the motion-correction regression only on the samples from / to this time (seconds on the recording's time axis); the fitted line is applied to every sample|
 |`motion.exclude_start_s`, `motion.exclude_end_s`|`None`|leave this stretch out of the regression (both or neither)|
-|`dff.f0_method`|`"double_exponential"`|what the motion-corrected signal is divided by: `double_exponential`, `single_exponential`, `linear` (fitted to the samples above the stream's median), `fitted_isosbestic` (GuPPy's (465 - fitted 415) / fitted 415; with no 415 stream the double exponential is used, with a `RuntimeWarning`), `running_median`, `running_percentile`|
+|`dff.f0_method`|`"double_exponential"`|what the motion-corrected signal is divided by: `double_exponential`, `single_exponential`, `linear` (fitted to the samples above the stream's median), `fitted_isosbestic` (GuPPy's (465 - fitted 415) / fitted 415; with no 415 stream the double exponential is used, with a `RuntimeWarning`), `running_mean` (a moving average over a window of `dff.f0_window_s` centred on every sample, over the whole recording), `running_median`, `running_percentile`, `section_mean` (the mean of the 465 stream over one section, `dff.f0_start_s` to `dff.f0_end_s`: one flat F0, which does not follow photobleaching)|
 |`dff.f0_window_s`, `dff.f0_percentile`|`60.0`, `10.0`|the window and percentile of the running baselines (evaluated every window/10 and joined by straight lines)|
+|`dff.f0_start_s`, `dff.f0_end_s`|`None`, `None`|the section a `section_mean` F0 is the mean of, in seconds on the recording's time axis (after a splice, the spliced one); `None`: from the start / to the end; it needs at least 100 samples (`processing_TDT.section_mean_baseline`)|
 |`denoise.enabled`, `denoise.cutoff_hz`, `denoise.order`|`True`, `5.0`, `2`|the zero-phase Butterworth low-pass filter of the dF/F; the default setting is computed as it always was (`filtfilt`), any other with `sosfiltfilt`|
 |`smoothing.window_s`|`0.5`|the moving average every event-locked analysis smooths the dF/F with first (0: none)|
 |`zscore.baseline_start_s`, `zscore.baseline_end_s`, `zscore.statistic`|`None`, `0.0`, `"mean_sd"`|the baseline a trial is z-scored against, in seconds from the event (`None`: the start of the window; 0: the event), and `mean_sd` (with the robust pull-in) or `median_mad` (median and 1.4826 x MAD)|
+|`zscore.reference`|`"each_event"`|what a trial is z-scored against: `each_event`, its own baseline (the stretch above); `recording_region`, [one region of its recording](#z-score-baseline-region), the same for all its events|
+|`zscore.region_start_s`, `zscore.region_end_s`|`None`, `None`|that region, in seconds of the recording as recorded (before any splice). Per recording: chosen on each and saved with it|
 
 Every default is what the code did before the option existed, bit for bit, so a recording saved before the options replays unchanged.
 
@@ -665,9 +691,11 @@ before it starts). `options["denoise.cutoff_hz"]`, `.to_dict()` (every option), 
 
 ### The registry
 
-* `pipeline.describe() -> dict` (`pl.describe_pipeline`) — the steps (each with the kinds of recording it applies to, `sources`: `["TDT"]` for the motion correction, the dF/F baseline and the filter, `None` for the rest) and, for each option, `name`, `kind`, `default`, `label`, `doc`, `choices`, `minimum`, `maximum`, `unit`; the engine's `pipeline.options` and
+* `pipeline.describe() -> dict` (`pl.describe_pipeline`) — the steps (each with the kinds of recording it applies to, `sources`: `["TDT"]` for the motion correction, the dF/F baseline and the filter, `None` for the rest) and, for each option, `name`, `kind`, `default`, `label`, `doc`, `choices`, `minimum`, `maximum`, `unit`, `per_recording` (a value that only means something for one recording: a window that offers settings for every recording leaves it out); the engine's `pipeline.options` and
   `python -m PyATCLI pipeline` are this. `pipeline.defaults()`, `pipeline.all_options()`, `pipeline.steps()`.
 * `pipeline.parse_assignments(["denoise.cutoff_hz=8"]) -> dict` — what the command line's `--pipeline` flags become.
+* `pipeline.live_override(options, overrides) -> dict` — every option with `overrides` on top, for a recording that is already open: only the options an analysis reads when it runs (the steps
+  registered with `live=True`: the smoothing and the z-score baseline) are accepted, `ValueError` for one the recording was processed with at load.
 * To add an option: declare it with `pipeline.register_step(name, title, order, [pipeline.Option(...)], check=...)` in the module that does the work, read it where it is used, and give the step a sentence with
   `@pipeline.sentence(name)` (`clause=True` for a clause of the sentence that says how the dF/F was made). Nothing else changes: the saved state, the provenance record, the command line, the engine and the app's
   dialog read the registry.
@@ -679,6 +707,25 @@ time axis the regression's window is counted on); `load_recording(path, ..., pip
 `get_zscore_slice(..., options=)` / `compute_event_zscore_peth(..., options=)` / `find_peak_near_events(..., options=)` apply the analysis ones; `cache["pipeline"]` holds what a recording was processed with
 (splices and analyses read it there); `saved_state.set_pipeline(path, {...})` / `write_saved_pipeline(path, options)` keep them in `JSON saves/pipeline.json`; `provenance.pipeline_parameters(regression_method,
 options)` reports them in a record.
+
+### Z-score baseline region
+
+With `zscore.reference` = `"recording_region"` every trial of a recording is z-scored against one stretch of its dF/F that you trust, instead of the stretch
+before each event: one level and spread (by `zscore.statistic`) for all its events, taken from the trace the trials are cut from (the smoothed one, if it
+is smoothed). `zscore.region_start_s` / `region_end_s` say which stretch, in seconds of the recording **as recorded**, so a splice made later leaves it on
+the same samples. The two are per-recording options, saved with each recording (`saved_state.set_pipeline(path, {...})`, the engine's `saved.pipeline`).
+`event_peth`, `event_compare`, the Peak Finder (its shuffle-null too) and group analysis all use it; no stretch of a window is then a baseline, so the
+time-resolved tests test every time of the window. A region needs at least 100 samples (`zscore_peth.REGION_SAMPLES`) that are not flat.
+
+* `uses_region(options) -> bool` — whether the options z-score against a region.
+* `region_reference(time_array, signal, options=None) -> (level, spread) | None` — what every trial is z-scored against (`None` under `each_event`); hand it
+  to `get_zscore_slice(..., reference=)` when cutting many windows of one recording. `NoBaselineRegion` (a `ValueError`) says why a region cannot be used:
+  none chosen, fewer than 100 samples (with where the recording runs), or flat.
+* `zscore_options(cache) -> PipelineOptions` — what an analysis of an open recording z-scores with: its own options, with the region moved onto the time
+  axis its splices leave (`cache["applied_splices"]`); `NoBaselineRegion` if a splice cut the region out.
+* `spliced_time(t, splices)` / `recorded_time(t, splices)` — where a time of the recording as recorded lies once `splices` (`[{"mode", "start", "end"}]`,
+  in order) are applied, and back.
+* `zscore_baseline_window(options, pre, post)` is `None` under it.
 
 ### `processing_text(options=None, regression_method="ols") -> str`
 
@@ -931,8 +978,9 @@ pairs, `phase` (`"high"` / `"low"`).
 
 The same event-locked responses measured in every recording of a group,
 reduced to a few numbers per trial, and compared with a linear mixed-effects
-model. Every recording is one subject; the variables are event markers; a
-trial is one occurrence of a marker.
+model. Every recording belongs to a subject (an animal) -- one each in the
+plain design, several under a [design](#the-design-subjects-factors-sessions) --;
+the variables are event markers; a trial is one occurrence of a marker.
 
 ### `GroupSpec`
 
@@ -942,7 +990,7 @@ round-trips through JSON with `to_dict()` / `GroupSpec.from_dict(d)`.
 | field | default | meaning |
 |---|---|---|
 | `group_name` | `""` | the group's name (its results folder is named after it) |
-| `subjects` | `[]` | `[{"subject": name, "folder": path}, ...]`, names unique |
+| `subjects` | `[]` | `[{"subject": name, "folder": path}, ...]`, one per recording; with a design also `"factors": {name: level}` and `"session"` (see below) |
 | `markers` | `[]` | marker names, as PyAT lists them (a store's name plus `¹` for onset or `⁰` for offset, or a note's own text) |
 | `store_labels` | `{}` | store renames in effect when the markers were listed |
 | `pre`, `post` | `10.0`, `10.0` | seconds before / after each event |
@@ -955,6 +1003,7 @@ round-trips through JSON with `to_dict()` / `GroupSpec.from_dict(d)`.
 | `decay_fraction` | `0.5` | decay time counts until the trace falls to this share of the peak |
 | `correction` | `"holm"` | multiple-comparison correction across pairwise comparisons: `"holm"`, `"bonferroni"` or `"fdr_bh"` |
 | `alpha` | `0.05` | significance level a corrected p-value is compared against |
+| `compare` | `None` | a factor of the design whose levels are compared ([below](#comparing-a-factors-levels-and-the-sessions)); left out of `to_dict` when `None` |
 | `regression_method` | `"ols"` | motion correction used when each recording's ΔF/F is recomputed |
 | `pipeline` | `{}` | pipeline options (`pipeline.py`) every recording is processed with, `{option name: value}` — only the ones that are not their default — on top of what each recording has saved for itself; `zscore.statistic` (`median_mad`) also decides how a trial's baseline is taken. `GroupSpec.from_pipeline(options, **fields)` makes a spec from them, with `smooth_seconds` starting from `smoothing.window_s` and `baseline` from `zscore.baseline_start_s` / `baseline_end_s` where those are set (what `fields` gives is used as it is) |
 
@@ -967,10 +1016,141 @@ and baseline to the user.
 (empty list = fine); `window_problems()` returns only the rules for the
 window, baseline and response windows.
 
+### The design: subjects, factors, sessions
+
+Each entry of `spec.subjects` is one recording. A study can record the same
+animals several times (*sessions*), under several conditions, in several
+places (*factors*, any number of them, with any names):
+
+```python
+{"subject": "Rat1", "folder": ".../Rat1-260101",
+ "factors": {"condition": "sucrose", "region": "NaC"}, "session": 1}
+```
+
+A combination of factor levels is a *cell* (`"sucrose, NaC"`). A design is
+usable when every recording has a level of every factor, each folder appears
+once, there are at least two subjects, and no two recordings of a subject in a
+cell share a session number; recordings of one subject need factors or session
+numbers to tell them apart. Factor names cannot be columns of the results
+(`subject`, `session`, `cell`, `marker`, ...).
+
+| function | what it does |
+|---|---|
+| `design_problems(entries) -> list[str]` | why a design cannot be used, in words |
+| `is_designed(entries) -> bool` | factors, or a subject recorded more than once |
+| `factor_names(entries)`, `factor_levels(entries)` | the factors and their levels, in the order they appear |
+| `cell_label(entry, names)` | `"sucrose, NaC"` (`""` without factors) |
+| `assign_sessions(entries, start_times=None)` | copies with a session number each: given ones kept, the rest numbered within subject and cell by start time (`{folder: ISO time}`), else as listed |
+| `recording_labels(entries)` | a name per recording: the subject, or `"Rat1 (sucrose, session 2)"` |
+| `read_design(path)`, `write_design(path, entries)` | the design as a CSV: `folder` (full, or relative to the file), `subject`, optionally `session`; every other column is a factor |
+| `design_table(entries) -> DataFrame` | the same table |
+| `match_design(entries, folders) -> (dict, list)` | which line of a design is about which folder (by path, else by an unambiguous folder name), and the lines about none |
+
+**What a design changes in a run.** A plain group (one recording per subject,
+no factors) is analysed and written exactly as before. Otherwise:
+
+* a subject's recordings in a cell are put together: all its trials, and its
+  mean trace weighted by the trials in each recording. Tests still count
+  subjects, not sessions or trials;
+* the table `session_means` (`subject`, `session`, `marker`, `measure`, `n`,
+  `mean`) keeps the recordings apart, and the trial table gets a `session`
+  column;
+* with factors, **every cell is analysed on its own** (`fit_group_models` per
+  cell): conditions are never pooled into one number. `results.cells` is
+  `{cell: GroupResults}`; the results' own tables hold every cell's rows, each
+  with a `cell` column and a column per factor (their `traces` is empty: the
+  cells have them). A cell with a single subject is described, not tested;
+* cells are compared with each other only as `spec.compare` says, and sessions
+  with each other wherever a subject has two or more in a cell (below);
+* the report has a section per cell, and the folder gets `design.csv`.
+
+### Comparing a factor's levels, and the sessions
+
+`spec.compare` names a factor with two levels or more (`problems()` says so
+otherwise). Its levels are compared within each combination of the other
+factors (the *stratum*; `"(all)"` when there is no other factor), for every
+pair of levels, every marker and every measure. The numbers compared are the
+session means: each recording's mean over its valid trials.
+
+| table | what it asks, and how |
+|---|---|
+| `comparisons_within` | does **this animal** differ between the two levels? Its recordings are the observations: an exact two-sided permutation test on the difference of the means (random arrangements above 200,000) and Hedges' g. With `n_a` and `n_b` sessions, p cannot go below `p_smallest` (4 and 4: 2/70 = 0.029, reached only if the two sets of sessions do not overlap) |
+| `comparisons_across` | do **the animals** differ? Each animal's mean of its session means in a level: a paired t-test (95% interval, Cohen's dz), an exact sign-flip permutation test (p cannot go below 2/2^n with n animals) and the trial-level mixed model with the levels in the place of the markers (`p_model`) |
+| `anova` | repeated-measures ANOVA, level x marker (level alone with one marker), both within animals, on each animal's means, over the animals that have every combination; `p_gg` is Greenhouse-Geisser corrected |
+| `session_trends` | the slope of the session means on the session number: per animal with 3 or more sessions (permutation over the orders: 4 sessions cannot go below 2/24 = 0.083) and, as `"(all animals)"`, a one-sample t-test on the animals' slopes |
+| `session_pairs` | one session against another across animals (paired t-test) |
+
+The first three are made when `compare` is set; the session tables for any
+design in which a subject has two sessions in a cell. With factors the session
+tables begin with `cell` and a column per factor.
+
+p values are corrected (`spec.correction`) within a family and reported beside
+the plain ones (`p_adjusted`, `p_t_adjusted`, `p_permutation_adjusted`,
+`p_model_adjusted`): an animal (or the animals together), a stratum and a
+measure, over markers and pairs of levels; for session pairs, a cell, a marker
+and a measure. **Measures are never corrected for each other.** `results.notes`
+says what cannot reach `alpha` whatever the data (too few sessions, or too many
+comparisons corrected together), which recordings are missing, and that a test
+within an animal says nothing about other animals and cannot tell a level from
+the order it was recorded in. Only differences **within** animals are tested: a
+factor that differs only between animals (each recorded in one region) has no
+animal on both sides, and groups of different animals are not compared.
+
+| function | what it does |
+|---|---|
+| `comparison_plan(entries, compare) -> dict` | what would be tested, from the design alone: `within` (`subject`, `stratum`, `level_a`, `level_b`, `n_a`, `n_b`, `p_smallest`), `across` (`stratum`, `level_a`, `level_b`, `n_subjects`, `p_smallest`; `None` below 2 animals) and `missing` (sentences) |
+
+They are written as `comparisons_within_animals.csv`,
+`comparisons_across_animals.csv`, `repeated_measures_anova.csv`,
+`session_trends.csv` and `session_pairs.csv` (`TABLE_FILES`), and are in the
+report under COMPARISONS and SESSIONS, with the methods paragraph saying how
+they were computed.
+
+### A design's traces and points, and the traces as matrices
+
+What a figure of a design is drawn from, worked out here so that a window, a
+script and the data beside a picture give the same numbers
+(`analysis/group/overlays.py`). The library draws nothing: the PyAT app does.
+
+| table or function | what it holds |
+|---|---|
+| `results.session_traces` | every recording's mean trace over its valid trials, long: with factors `cell` and a column per factor, then `subject`, `session`, `marker`, `n_trials`, `time`, `value`. Written as `session_traces.csv` for a design |
+| `results.comparison_traces` | with `spec.compare`: `factor`, `stratum`, `subject`, `marker`, `level`, `n`, `time`, `value`, `sem`. An animal's trace in a level is the mean of its sessions' traces (`n` sessions, SEM over sessions; every session counts once, as in the tests); under the subject `ALL_ANIMALS` (`"(all animals)"`) the mean of the animals' traces (`n` animals, SEM over animals). `sem` is `nan` where `n` is 1. Written as `comparison_traces.csv` |
+| `comparison_points(results) -> DataFrame` | every session mean with its place in the comparison: `stratum`, `subject`, `level`, `session`, `marker`, `measure`, `mean`, and `level_mean`, the animal's mean over its sessions in that level (what the tests across animals use). Empty without `compare` |
+| `animal_matrix(results) -> DataFrame` | animals x time: a row per animal and marker (and per cell, with factors) with its mean trace, `n_trials`, then a column per time point named by its seconds from the event. Written as `matrix_animals_by_time.csv`, for every group |
+| `recording_matrix(results) -> DataFrame` | recordings x time, the same for every recording of a design (empty for a plain group). Written as `matrix_recordings_by_time.csv` |
+
+`ALL_STRATUM` (`"(all)"`) is the stratum of a design with no factor but the one
+compared.
+
+### Time-resolved tests of a group
+
+`GroupSpec.time_tests` is `{setting: value}` of `TimeTests` (only what is not a default; `{}`: none). `group setup --time-cluster`, `--time-bootstrap` and
+`--time-option NAME=VALUE` set it; the engine's `group.setup` takes `time_tests`. Only times outside the baseline window are tested, and the family a cluster
+test corrects over is the markers.
+
+| `against` | units (`unit_kind`) | made |
+|---|---|---|
+| `"baseline"`, subject `ALL_ANIMALS` | animals, each its trace over all its trials | per cell (the group, without factors): signs flipped; bootstrap |
+| `"baseline"`, an animal | its sessions, where it has two or more in the cell | the same |
+| `"level"`, an animal | the sessions of the two levels of `compare` | per stratum and pair of levels: sessions dealt into the levels again |
+| `"level"`, subject `ALL_ANIMALS` | animals with both levels, each its mean trace in one minus in the other | signs flipped |
+
+With more than two levels each pair's p is multiplied by the number of pairs. There is no bootstrap between levels.
+
+| table | columns |
+|---|---|
+| `results.time_tests` (`time_tests.csv`) | `against`, `stratum`, `subject`, `marker`, `level_a`, `level_b`, `procedure` (`"cluster permutation"`, `"bootstrap"`), `unit_kind`, `n_a`, `n_b`, `n_arrangements` (0: not tested), `p_smallest`, `n_periods`, `periods` (in words). With factors, the rows against baseline also have `cell` and a column per factor |
+| `results.time_clusters` (`time_clusters.csv`) | every cluster: ..., `start_s`, `end_s`, `sign` (1: above zero, or the first level above), `mass`, `p`, `significant` |
+| `results.time_bands` (`time_bands.csv`) | the bootstrap intervals against baseline: `subject`, `marker`, `unit_kind`, `n`, `time`, `mean`, `lower`, `upper`, `excludes_zero`, `sustained` |
+
+The report has a section per cell and one for the levels, the methods paragraph says what was done, and the notes say which tests cannot reach the
+significance level with the units there are (with two animals, every test across animals; with four sessions, a response over them).
+
 ### `marker_index(scans) -> dict`
 
-Which markers the recordings have. `scans` is a list of `{"subject",
-"groups": {marker name: [event times]}}`. **Returns** `{marker:
+Which markers the recordings have. `scans` is a list, one per recording, of
+`{"subject", "groups": {marker name: [event times]}}`. **Returns** `{marker:
 {"recordings", "events", "per_subject": {subject: n}}}`; a recording with
 no event of a marker is not counted for it.
 
@@ -980,20 +1160,23 @@ The marker names every one of the recordings has at least one event of, sorted.
 
 ### `design_summary(scans, markers, pre, post) -> dict`
 
-Trials per subject and marker, worked out from the event times alone. A
+Trials per recording and marker, worked out from the event times alone. A
 trial is *usable* if its whole window `[event − pre, event + post]` lies
 inside the recording (`scans[i]["t_range"]`, or unknown = all usable);
 trials *overlap* when their windows share samples (events less than
 `pre + post` apart), so trials of one subject are not independent of each
 other.
 
-**Returns** `{"cells": {subject: {marker: {"events", "usable",
-"overlapping"}}}, "markers": {marker: {"events", "usable", "overlapping",
-"subjects_with_trials", "min_usable", "max_usable"}}, "n_subjects",
-"warnings": [{"level": "warning" | "info", "text"}]}`. The warnings cover
-subjects with no usable trials, heavy overlap, and too few subjects for a
-mixed model (under 6) or for its p-values to be more than approximate
-(under 20).
+**Returns** `{"cells": {recording: {marker: {"events", "usable",
+"overlapping"}}}, "recordings": [{"label", "subject", "cell", "session"}],
+"design_cells": {cell: {"subjects", "recordings"}}, "markers": {marker:
+{"events", "usable", "overlapping", "subjects_with_trials", "min_usable",
+"max_usable"}}, "n_subjects", "n_recordings", "warnings": [{"level":
+"warning" | "info", "text"}]}`. `cells` is keyed by `recording_labels` (the
+subject's name when each has one recording). The warnings cover recordings
+with no usable trials, heavy overlap, and too few subjects (per cell, with
+factors) for a mixed model (under 6) or for its p-values to be more than
+approximate (under 20).
 
 ### `extract_group_trials(x, y, events, spec, subject, recording="", trace_step=0.04) -> dict`
 
@@ -1029,11 +1212,12 @@ Seconds from `y[peak_index]` until the trace has fallen to `fraction` of it
 crossing) -- a positive peak falls, a negative one (a dip) climbs back.
 `nan` if it never gets there, or the peak itself is 0.
 
-### `fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, excluded=None) -> GroupResults`
+### `fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, excluded=None, fit=True) -> GroupResults`
 
 Descriptives, linear mixed-effects models and pairwise comparisons for every
 measure in `spec.metrics`, on the trial table from `extract_group_trials`
-(every subject's trials concatenated).
+(every subject's trials concatenated). `fit=False` describes without testing
+(a design's cell with a single subject).
 
 For each measure, twice: **trials** -- every trial is a row; two or more
 markers fit `measure ~ marker` with a random intercept for subject and one
@@ -1061,7 +1245,12 @@ on the cell means, both landed at 4-8%.
 
 **Returns** a `GroupResults` (a dataclass): `trials`, `traces`, `trace_grid`,
 `excluded` (carried through unchanged), `descriptives`, `subject_means`,
-`models`, `fixed_effects`, `omnibus`, `variance`, `estimated_means`,
+`session_means` (a design's), `cells` (a design with factors),
+`comparisons_within`, `comparisons_across`, `anova`, `session_trends`,
+`session_pairs` ([comparisons](#comparing-a-factors-levels-and-the-sessions)),
+`session_traces`, `comparison_traces`
+([traces](#a-designs-traces-and-points-and-the-traces-as-matrices); these and
+the comparisons are filled by `run_group_analysis`), `models`, `fixed_effects`, `omnibus`, `variance`, `estimated_means`,
 `pairwise`, `diagnostics`, `random_effects` (all `pandas.DataFrame`),
 `notes` (`[{"level", "measure", "text"}]` -- dropped markers, boundary
 fits, undefined measures, a warning when the trial-level model and the
@@ -1074,7 +1263,8 @@ Writes every non-empty table in `results.frames()` (plus the mean traces
 and `report_text(results)`) as UTF-8-with-BOM files into `directory`
 (created if needed) -- CSVs readable by Excel and pandas alike, and
 `analysis_report.txt`, and `analysis_notes.json` (the notes and software, which
-no table holds: `read_group_notes(directory)` reads them back). The file each
+no table holds: `read_group_notes(directory)` reads them back), and the traces
+[as matrices](#a-designs-traces-and-points-and-the-traces-as-matrices). The file each
 table goes to is `analysis.group.report.TABLE_FILES`; the columns of each that are
 always there are `GROUP_TABLES` -- both in the engine's contract (`outputs`).
 **Returns** the paths written.
@@ -1106,8 +1296,8 @@ second per block): its events grouped by name (`group_markers_by_name`, with
 its saved splices applied and its saved markers added), its length, and what it
 saved. One dict per recording: `folder`, `name`, `label` (path from
 `base_path`), `groups`, `t_range`, `n_events`, `n_splices` (applied),
-`n_splices_saved`, `n_saved_markers`, `block_name`, `start_time`, `warnings`, and
-`error` (`None`, or why it could not be read at all). A recording that fails comes
+`n_splices_saved`, `n_saved_markers`, `region` (the z-score baseline region saved with it, `[from, to]` in seconds as recorded, or `None`), `block_name`,
+`start_time`, `warnings`, and `error` (`None`, or why it could not be read at all). A recording that fails comes
 back with its `error` set; it never stops the others.
 
 ### `default_subject_names(folders, base_path) -> list[str]`
@@ -1118,8 +1308,9 @@ on, so names start out unique.
 ### `load_group_recording(folder, regression_method="ols", store_labels=None, progress=None, pipeline=None) -> dict`
 
 One recording exactly as the single-recording analyses see it:
-`load_tdt_recording`, reduced to `{"x", "y", "fs", "groups", "n_splices",
-"warnings"}` — `y` the normalized dF/F, `groups` the events by name. `pipeline`
+`load_tdt_recording`, reduced to `{"x", "y", "fs", "groups", "n_splices", "region",
+"warnings"}` — `y` the normalized dF/F, `groups` the events by name, `region` the z-score baseline region on `x`'s time axis where `pipeline` asks for one
+(`None` otherwise, or if the recording has none). `pipeline`
 is `{option name: value}`: pipeline options to process it with, on top of the ones saved for it;
 a choice the recording saved for itself that `pipeline` did not make is used, and said in `warnings`.
 `run_group_analysis` passes the spec's `pipeline` to its loader (only when the spec has some).
@@ -1133,9 +1324,18 @@ measured (`extract_group_trials`), the models fitted on all of them
 (`write_group_results`), then each of `extra_writers` — callables
 `f(results, out_dir) -> list of paths written` — runs; the app draws and saves its
 figures this way, since this library has no plotting. `load` is the hook that lets
-the analysis run on stand-in recordings. Raises `RuntimeError` naming the subject
-and folder if a recording cannot be loaded: leaving one out silently would change
-the group.
+the analysis run on stand-in recordings. Raises `RuntimeError` naming the recording
+and folder if one cannot be loaded: leaving it out silently would change
+the group. How a design is run is described [above](#the-design-subjects-factors-sessions).
+
+### `recording_regions(spec) -> list` and `with_regions(spec, require=True) -> GroupSpec`
+
+Where the spec's pipeline has `zscore.reference` = `"recording_region"` (`spec.region_baseline`), every trial of a recording is corrected by one
+[region of that recording](#z-score-baseline-region) instead of the baseline window before it (`spec.baseline` is then unused, and the figures and the
+report say so). A recording's region is its entry's `"region"` (`[from, to]`, seconds as recorded), else the one in `spec.pipeline` (the same times for
+all), else the one saved with it. `recording_regions` lists them in the order of `spec.subjects` (`None`: none); `with_regions` writes each into its entry,
+so that `analysis_settings.json` and the report record what was used, and raises `NoBaselineRegion` naming every recording without one — which
+`run_group_analysis` does before loading any.
 
 ### `write_group_settings(group_dir, spec, scans, app=None) -> str`
 ### `read_group_settings(path) -> (GroupSpec, dict)`
@@ -1232,22 +1432,34 @@ dict and fills in the defaults without running anything.
 | `auc_window` | area under the curve in a window, split by sign | `auc` |
 | `fft_window` | power spectrum of a window and its top peaks | `peaks` |
 | `curve_fit` | fit a model to the stretch between two times | `fit` |
-| `event_peth` | every occurrence of one event aligned to it: trials, mean/SEM, AUC, peak, time bins | `zscore`, `mean_sem`, `trials`, `auc`, `peak`, `bins` |
+| `event_peth` | every occurrence of one event aligned to it: trials, mean/SEM, AUC, peak, time bins (and where in time it differs from zero, with `time_cluster` / `time_bootstrap`) | `zscore`, `mean_sem`, `trials`, `auc`, `peak`, `bins` (`time_tests`, `time_clusters`, `time_band`) |
 | `event_compare` | the average Z-score of several events overlaid: each one's mean/SEM trace, and its peak, latency, AUC and time bins side by side | `traces`, `summary` |
 | `peak_finder` | statistically significant peaks: whole recording (after a `start_buffer_s`), or near events (with the shuffle-null's p-values, `n_shuffles`) | `peaks` / `alignment` / `scan` by `scope` |
 | `event_intervals` | the time between markers | `intervals` |
 | `process` | the processed traces themselves (dF/F and the raw channels) | `trace` |
 | `recording_overview` | the whole recording's traces one above another (control, signal, control fit, dF/F) with the Z-score of the dF/F over the whole recording | `overview` |
 
-`recording_overview` takes `signal` (which of the recording's signals to z-score, `normalized` by default), `method` (`standard`: (x - mean) / SD of the whole trace;
+`recording_overview` can also divide two of its traces (`ratios`, below). It takes `signal` (which of the recording's signals to z-score, `normalized` by default), `method` (`standard`: (x - mean) / SD of the whole trace;
 `robust`: the same with the mean and SD taken after samples further than 5 robust SDs from the median are pulled in to that limit, the rule the other analyses
 use for a baseline), `panels` (a list of panel names to keep, in the order to keep them; all of them if left out) and `max_points` (0: every sample; otherwise about that many rows, keeping the lowest and highest sample of every trace in each stretch so no peak is lost;
 the Z-score is always taken over every sample). Its table `overview` has `time_s` and a column per panel: for a TDT recording `Control` (the isosbestic stream), `Signal`
 (the main driver), `Control Fit` (the signal minus what motion correction left, i.e. the control fitted to the signal), `Z-Score` and `ΔF/F`; for any other recording each
 channel and `Z-Score (<channel>)`. The summary has the mean and SD the Z-score used.
 
+With `ratios` (off unless asked for) the table of a TDT recording also has `Signal / Control` and `Signal / Control Fit`, those whose two panels are kept, and the
+summary has each one's median (`ratio_medians`). A ratio is empty where either trace is below a tenth of its median level (the light is off, and a ratio of two
+near-zeros says nothing); a note says for how long. `Signal / Control Fit` is close to ΔF/F + 1 but not the same: ΔF/F divides by its F0 baseline and is low-pass
+filtered, the ratio is the samples as they are. With `max_points`, the lowest and highest ratio of each stretch are kept too.
+
+`event_peth` takes `events` to average differently named events together: their occurrences are pooled (an instant two of them share is one occurrence) and
+analysed as one event, which `event` then names (`--param event="press or cue" --param events='["L1P¹","Cue"]'`). In Python, `pl.pool_events(groups, names)`
+gives `{time: [names]}` and `pl.pooled_event_name(names)` the default name. The record has the pooled `event_times`, so it replays without the markers.
+
 `event_compare` takes `events` (a list of names as the app lists them; all of the recording's events if left out), `pre_s`, `post_s` and `bin_s`.
-Each event is analysed exactly as `event_peth` does it (every occurrence z-scored against its own baseline, all usable trials averaged), so an
+With `single_times` (`{event name: [event times]}`) it compares single occurrences instead of averages: each is a series of its own, named
+`"<event> @ <time> s"`, with `sem` 0 and `n` 1, its peak, latency, AUC and bins that trial's (the same trace `event_peth` gives for it); `events` and
+`event_groups` are then not used.
+Each event is analysed exactly as `event_peth` does it (every occurrence z-scored against its own baseline, or the recording's baseline region, all usable trials averaged), so an
 event's row in `summary` is its `GROUP` row in `event_peth`'s `peak`, `auc` and `bins` tables; `traces` holds every event's mean and SEM in one long table
 (`Event`, `time_from_event_s`, `mean`, `sem`, `n`) for overlaying. An event with no usable trial is left out with a note. The times it used are recorded
 as `event_groups`, so a provenance record replays it without the markers. Names are parameters of type `strs`: a list, or one name as plain text
@@ -1393,7 +1605,7 @@ numbers agree.
 | `run KIND RECORDING [--param NAME=VALUE ...]` | run one analysis; writes CSV tables and a provenance record to `--out`, or under an Output folder with `--output-folder` |
 | `reproduce RECORD [--compare EXPORT.csv ...]` | run an analysis again from its `.provenance.json` and check the numbers |
 | `batch JOBS.json` | many analyses over many recordings (a folder of TDT blocks counts as many) |
-| `group setup FOLDER... --name N [--marker M ...]` | set up a group analysis as the wizard does: find the recordings, list the markers they share (without `--marker`), check the design, write `analysis_settings.json` (`--pipeline NAME=VALUE` puts pipeline options in it) |
+| `group setup FOLDER... --name N [--marker M ...]` | set up a group analysis as the wizard does: find the recordings, list the markers they share (without `--marker`), check the design, write `analysis_settings.json` (`--pipeline NAME=VALUE` puts pipeline options in it; `--design FILE` takes subjects, factors and sessions from a CSV, `--compare FACTOR` compares that factor's levels) |
 | `group run SETTINGS` | run a group analysis from its `analysis_settings.json` (or its folder): tables, a report and a record |
 | `saved ACTION RECORDING ...` | what Save Changes saves, from a script: `show`, `marker`, `unmark`, `splice`, `unsplice`, `rename`, `highlight`, `text`, `clear` |
 | `serve` | the engine: these operations as JSON lines on standard input and output, with recordings kept open (what PyAT's window talks to; see [The engine](#the-engine)) |
@@ -1454,7 +1666,7 @@ spellings still work and say so on standard error): `FOLDER...` are cohort folde
 without `--marker` it lists the markers the recordings have (`*` = in every one), needs no destination, and exits 2; with markers it takes the
 wizard's choices (`--pre --post --baseline A B --response A B --signal --smooth --measure --peak-direction
 --decay-fraction --correction --alpha --regression --store-label ID=NAME --exclude SUBJECT`, defaults as the
-wizard's), prints the design warnings it shows, writes `analysis_settings.json` and, with `--run`, runs it. `group run
+wizard's), prints the design warnings it shows (with `--compare`, what would be compared within each animal and the smallest p it could give), writes `analysis_settings.json` and, with `--run`, runs it. `group run
 SETTINGS` runs a settings file (or its folder) and writes its tables, its report and its record (it draws nothing: the app draws and saves the figures).
 
 A `batch` file is `{"defaults": {"regression_method", "use_saved", "parameters": {...}},
@@ -1484,10 +1696,11 @@ them with their parameters.
 
 | operation | does |
 |-----------|------|
-| `run`, `reproduce`, `batch` | the commands of the same name |
+| `run`, `reproduce`, `batch` | the commands of the same name (`run` also takes `only`: the names of the tables to send back, for a window that needs a few of a big result) |
 | `group.setup`, `group.run`, `group.scan` | the Hypothesis Testing wizard's steps; `group.scan` lists what each recording holds (markers, length, saved splices) without processing it |
 | `saved.show`, `.marker`, `.unmark`, `.splice`, `.unsplice`, `.rename`, `.highlight`, `.text`, `.clear`, `.write` | what Save Changes saves (`write` replaces whole lists) |
 | `recording.open`, `.view`, `.splice`, `.labels`, `.close`, `.list` | engine only: recordings held open between requests (below) |
+| `compute.trace` | the normalized signal of a recording as it opens (saved splices applied), with those splices and the pipeline options it was processed with, to pick a stretch of it on |
 | `compute.event_peth`, `compute.peaks` | the Event PETH window's trial matrix, and Peak Finder (`start_buffer_s`; `n_shuffles` and `seed` add a `null` per event type, with `p_count_holm` across the types, off by default here; scope `events` also answers `summary`, `peak_scan_summary`'s rows) |
 | `files.inspect`, `pt2.load` | what a path is (a TDT block, a folder with blocks under it, an Oxysoft export, a table file); a Terranova `.pt2` image as an `.npy` file |
 | `provenance.write` | the provenance record beside an export (`<export>.provenance.json`) |
@@ -1518,7 +1731,9 @@ standard error with `-v`).
 highlights, text boxes and signal names put on) and keeps it; `fresh: true` reads the disk again. Later requests name it as
 `{"id": "r1", "splices": [...], "markers": [...], "signal_labels": {...}}` where an operation takes a `recording`: the
 markers (and highlights, text boxes, names) in the reference are the caller's own and are put on the recording for that request,
-so the engine never holds a second copy of a window's edits to keep in step. A **splice is state**: the engine keeps one variant
+so the engine never holds a second copy of a window's edits to keep in step. A reference may also carry `"pipeline": {name: value}` for the options an analysis
+reads when it runs (`smoothing.window_s`, the `zscore.*` baseline): that request is worked out with them and the recording is not opened again; an option the
+recording was processed with is refused (`invalid_input`). A **splice is state**: the engine keeps one variant
 of the recording per list of splices (the most recent few), so `recording.view` with an earlier list — Ctrl+Z, removing a splice,
 Restore Full Recording — costs nothing, and `recording.splice` stacks one more (a TDT splice re-fits the dF/F: seconds on a long
 recording) and hands back the caller's markers moved through it.

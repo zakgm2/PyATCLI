@@ -118,8 +118,10 @@ _F0_MODELS = {                          # dff.f0_method -> (what F0 is, what the
     "single_exponential": ("single exponential fitted to the 465 stream", "motion-corrected residual / bleaching baseline"),
     "linear": ("straight line fitted to the 465 stream", "motion-corrected residual / baseline line"),
     "fitted_isosbestic": ("the 415 stream as fitted to the 465 stream", "(465 - fitted 415) / fitted 415"),
+    "running_mean": ("moving average of the 465 stream", "motion-corrected residual / moving average"),
     "running_median": ("running median of the 465 stream", "motion-corrected residual / running median"),
     "running_percentile": ("running percentile of the 465 stream", "motion-corrected residual / running percentile"),
+    "section_mean": ("mean of one section of the 465 stream (a constant)", "motion-corrected residual / section mean"),
 }
 
 
@@ -141,11 +143,21 @@ def _baseline_fit_text(o):
         return "numpy.polyfit on the samples above the stream's median"
     if method == "fitted_isosbestic":
         return "the regression of the 415 stream onto the 465 stream (motion correction)"
+    if method == "section_mean":
+        first, last = o["dff.f0_start_s"], o["dff.f0_end_s"]
+        return f"the mean of the samples from {'the start' if first is None else f'{first:g} s'} to {'the end' if last is None else f'{last:g} s'} of the recording's time axis"
     window = o["dff.f0_window_s"]
+    if method == "running_mean":
+        return f"the mean of a window of {window:g} s centred on every sample (shortened at the ends of the recording)"
     return f"every {window / 10:g} s over a window of {window:g} s centred there, joined by straight lines"
 
 
 def _zscore_baseline_text(o):
+    if o["zscore.reference"] == "recording_region":
+        first, last = o["zscore.region_start_s"], o["zscore.region_end_s"]
+        if first is None or last is None:
+            return "one region of each recording, chosen for it; the same for all its events"
+        return f"the samples from {first:g} to {last:g} s of the recording as recorded, the same for all its events"
     start, end = o["zscore.baseline_start_s"], o["zscore.baseline_end_s"]
     if start is None and end == 0:
         return "the samples before the event (t < event time)"

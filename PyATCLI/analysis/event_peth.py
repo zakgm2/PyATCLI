@@ -12,11 +12,19 @@ for the actual per-row integration rather than duplicating it.
 """
 
 import numpy as np
+import pandas as pd
 
+from .. import pipeline
 from ..numeric import as_float64
 from ..progress import Plan
-from .zscore_peth import get_zscore_slice
+from .zscore_peth import get_zscore_slice, region_reference, uses_region
 from .auc import compute_auc_from_trace
+from .timewise import (TimeTests, auto_consecutive_s, bootstrap_method_text, bootstrap_periods, cluster_method_text, cluster_test, least_units,
+                       periods_text)
+
+TIME_TEST_COLUMNS = ("procedure", "unit_kind", "n", "n_arrangements", "p_smallest", "n_periods", "periods")
+TIME_CLUSTER_COLUMNS = ("start_s", "end_s", "sign", "mass", "p", "significant")
+TIME_BAND_COLUMNS = ("time_from_event_s", "mean", "lower", "upper", "excludes_zero", "sustained")
 
 
 def compute_group_stats(trial_matrix):
@@ -101,8 +109,9 @@ def compute_event_zscore_peth(time_array, signal, event_times, pre, post, num_bi
     time_axis = np.linspace(-pre, post, num_bins)
     rows = []
     valid_times = []
+    reference = region_reference(time_array, signal, options)                  # (once: one region serves every event)
     for t in Plan(progress, [("Aligning trials", 1)]).track("Aligning trials", event_times):
-        seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options)
+        seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options, reference=reference)
         if seg_x is None or len(seg_x) < 2:
             continue
         rel_x = seg_x - t
@@ -285,3 +294,92 @@ def compute_peri_event_matrix(time_axis, trial_matrix, post, bin_width=1.0):
     else:
         group = {"peak_amplitude": 0.0, "latency": 0.0, "mean_bins": []}
     return {"per_trial": per_trial, "group": group}
+
+
+def event_time_tests(time_axis, trial_matrix, pre, settings, alpha=0.05, options=None):
+    """
+    The time-resolved tests of an Event PETH: where the mean of the trials differs from zero, at the times outside the baseline each trial was z-scored
+    against (analysis/timewise.py).
+
+    Parameters
+    ----------
+    time_axis, trial_matrix : arrays
+        As compute_event_zscore_peth gives them; the rows are the trials to count.
+    pre : float
+        The window's seconds before the event.
+    settings : timewise.TimeTests or dict
+        Which tests, and how.
+    alpha : float
+        Clusters with p below it count; the bootstrap interval is a 1 - alpha one.
+    options : PipelineOptions, dict or None
+        The pipeline's options: the z-score baseline, and the filtering the consecutive threshold follows. None: the defaults.
+
+    Returns
+    -------
+    dict with
+        tables          {"time_tests", and "time_clusters" for a cluster test, "time_band" for a bootstrap interval}, as DataFrames
+        clusters        every cluster of the cluster test, each with "significant"
+        band            what bootstrap_periods gave, or None
+        summary         {"time_significant_clusters", "time_sustained_periods" (those that apply), "time_methods"}
+        notes           what could not be done, in words
+        consecutive_s   the threshold of the bootstrap periods, or None without a bootstrap
+    Everything is empty if the settings ask for no test. ValueError, in words, for settings or an alpha that cannot be used.
+    """
+    settings = settings if isinstance(settings, TimeTests) else TimeTests.from_dict(settings)
+    out = {"tables": {}, "clusters": [], "band": None, "summary": {}, "notes": [], "consecutive_s": None}
+    if not settings.on:
+        return out
+    wrong = settings.problems()
+    if not 0 < alpha < 1:
+        wrong.append("time_alpha must be between 0 and 1.")
+    if wrong:
+        raise ValueError(" ".join(wrong))
+    axis = as_float64(time_axis)
+    trials = as_float64(trial_matrix).reshape(-1, len(axis))
+    options = pipeline.PipelineOptions.from_dict(options)
+    if uses_region(options):                                                  # no part of the window is the baseline: every time is tested
+        tested = np.ones(len(axis), dtype=bool)
+        where = "at every time of the window (the z-score is against a baseline region of the recording)"
+    else:
+        start, end = options["zscore.baseline_start_s"], options["zscore.baseline_end_s"]
+        start = -pre if start is None else start
+        tested = (axis < start - 1e-9) | (axis >= end - 1e-9)            # (the baseline ends just before `end`: get_zscore_slice)
+        where = f"at the times outside the z-score baseline ({start:g} to {end:g} s)"
+    n = len(trials)
+    rows, notes, summary = [], out["notes"], out["summary"]
+    said = [f"Where the mean response differed from zero was examined {where}, with trials as the units"]
+    if settings.cluster:
+        result = cluster_test(trials, axis, tested=tested, cluster_p=settings.cluster_p, permutations=settings.permutations, seed=settings.seed) \
+            if n else {"clusters": [], "n_arrangements": 0, "p_smallest": [float("nan")], "tested_members": [False]}
+        out["clusters"] = [dict(c, significant=bool(c["p"] < alpha)) for c in result["clusters"]]
+        found = [c for c in out["clusters"] if c["significant"]]
+        smallest = result["p_smallest"][0]
+        rows.append(["cluster permutation", "trial", n, result["n_arrangements"], smallest, len(found), periods_text(found)])
+        out["tables"]["time_clusters"] = pd.DataFrame([[c[name] for name in TIME_CLUSTER_COLUMNS] for c in out["clusters"]],
+                                                      columns=list(TIME_CLUSTER_COLUMNS))
+        summary["time_significant_clusters"] = len(found)
+        said.append(f"by {cluster_method_text(settings)}, a rearrangement flipping the signs of whole trials (significant: p < {alpha:g})")
+        if not result["tested_members"][0]:
+            notes.append(f"time-resolved: {n} checked trial(s) are too few for a cluster test")
+        elif smallest >= alpha:
+            notes.append(f"time-resolved: with {n} trials the cluster test cannot go below p = {smallest:.3g}, so nothing can pass {alpha:g}")
+    if settings.bootstrap:
+        consecutive = settings.consecutive_s
+        if consecutive is None:
+            consecutive = auto_consecutive_s(options["smoothing.window_s"], options["denoise.cutoff_hz"] if options["denoise.enabled"] else None)
+        out["consecutive_s"] = float(consecutive)
+        band = bootstrap_periods(trials, axis, tested=tested, alpha=alpha, resamples=settings.resamples, consecutive_s=consecutive, seed=settings.seed) \
+            if n else None
+        out["band"] = band
+        rows.append(["bootstrap", "trial", n, settings.resamples if band else 0, float("nan"), len(band["periods"]) if band else 0,
+                     periods_text(band["periods"]) if band else ""])
+        if band:
+            out["tables"]["time_band"] = pd.DataFrame({"time_from_event_s": axis, "mean": band["mean"], "lower": band["lower"], "upper": band["upper"],
+                                                       "excludes_zero": band["excludes_zero"], "sustained": band["sustained"]})
+        else:
+            notes.append(f"time-resolved: no bootstrap interval from fewer than {least_units(alpha)} trials (there are {n})")
+        summary["time_sustained_periods"] = len(band["periods"]) if band else 0
+        said.append(f"{'and ' if settings.cluster else 'by '}{bootstrap_method_text(settings, alpha, consecutive)}")
+    out["tables"] = {"time_tests": pd.DataFrame(rows, columns=list(TIME_TEST_COLUMNS)), **out["tables"]}
+    summary["time_methods"] = ", ".join(said) + "."
+    return out

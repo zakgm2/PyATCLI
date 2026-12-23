@@ -46,7 +46,7 @@ class TestTheRegistry(unittest.TestCase):
     def test_every_option_of_every_step_is_declared_with_a_default_that_is_allowed_and_words_for_a_person(self):
         options = pipeline.all_options()
         self.assertEqual({o.step for o in options}, {"motion", "dff", "denoise", "smoothing", "zscore"})
-        self.assertEqual(len(options), 14)
+        self.assertEqual(len(options), 19)
         for o in options:
             self.assertEqual(o.check(o.default), o.default, o.name)
             self.assertTrue(o.label and o.doc, f"{o.name} needs a label and an explanation: the app's dialog shows them")
@@ -87,7 +87,7 @@ class TestTheRegistry(unittest.TestCase):
         o = PipelineOptions({"denoise.cutoff_hz": 8, "denoise.order": 3.0})
         self.assertEqual((o["denoise.cutoff_hz"], type(o["denoise.cutoff_hz"]), o["denoise.order"], type(o["denoise.order"])), (8.0, float, 3, int))
         self.assertEqual(o.changed(), {"denoise.cutoff_hz": 8.0, "denoise.order": 3})
-        self.assertEqual(len(o.to_dict()), 14)
+        self.assertEqual(len(o.to_dict()), 19)
         json.dumps(o.to_dict())
         again = o.with_values({"dff.f0_method": "linear"})
         self.assertEqual(again.changed(), {"denoise.cutoff_hz": 8.0, "denoise.order": 3, "dff.f0_method": "linear"})
@@ -191,7 +191,7 @@ class TestDefaultsReproduceTheOldPipelineExactly(unittest.TestCase):
         y = np.cumsum(rng.normal(0, 0.02, t.size))
         events = [20.0, 55.5, 90.0, 140.0, 199.0]
         new = compute_event_zscore_peth(t, y, events, 5, 10)
-        with mock.patch("PyATCLI.analysis.event_peth.get_zscore_slice", lambda *a, options=None, **k: legacy.get_zscore_slice(*a, **k)):
+        with mock.patch("PyATCLI.analysis.event_peth.get_zscore_slice", lambda *a, options=None, reference=None, **k: legacy.get_zscore_slice(*a, **k)):
             old = compute_event_zscore_peth(t, y, events, 5, 10)
         self.assertTrue(same(old["trial_matrix"], new["trial_matrix"]))
         self.assertEqual(old["trial_event_times"], new["trial_event_times"])

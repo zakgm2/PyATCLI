@@ -18,7 +18,7 @@ import pandas as pd
 from ...numeric import as_float64
 from ..auc import compute_auc_from_trace
 from ..shared import estimate_sample_rate, smooth_signal
-from ..zscore_peth import baseline_level_and_spread
+from ..zscore_peth import NoBaselineRegion, baseline_level_and_spread, region_reference
 from ...pipeline import PipelineOptions
 
 MEASURE_COLUMNS = ("auc", "peak", "mean", "latency", "decay")
@@ -97,7 +97,7 @@ def measures_for_trial(rel_t, y, spec):
     }
 
 
-def extract_group_trials(x, y, events, spec, subject, recording="", trace_step=TRACE_STEP):
+def extract_group_trials(x, y, events, spec, subject, recording="", trace_step=TRACE_STEP, region=None):
     """
     Slice one recording into trials and measure each.
 
@@ -111,11 +111,14 @@ def extract_group_trials(x, y, events, spec, subject, recording="", trace_step=T
         Only the markers in spec.markers are used; one with no events gives no trials.
     spec : GroupSpec
         Uses group_name, markers, pre, post, baseline, response, signal, smooth_seconds,
-        peak_direction and decay_fraction, and the pipeline option zscore.statistic of spec.pipeline.
+        peak_direction and decay_fraction, and the pipeline options zscore.statistic and zscore.reference of spec.pipeline.
     subject, recording : str
         Filled into every row.
     trace_step : float
         Spacing in seconds of the mean traces returned alongside.
+    region : (from, to) or None
+        Under zscore.reference recording_region (spec.region_baseline): this recording's baseline region, in seconds on `x`. Every trial is then
+        corrected by that region's level (and spread), not by its own baseline window; NoBaselineRegion if there is none or it cannot be used.
 
     Returns
     -------
@@ -131,7 +134,13 @@ def extract_group_trials(x, y, events, spec, subject, recording="", trace_step=T
     y = as_float64(y)
     fs = estimate_sample_rate(x)
     ys = smooth_signal(y, fs, spec.smooth_seconds) if spec.smooth_seconds > 0 else y
-    statistic = PipelineOptions.from_dict(spec.pipeline or None)["zscore.statistic"]      # (mean and SD, unless the pipeline says median and MAD)
+    options = PipelineOptions.from_dict(spec.pipeline or None)
+    statistic = options["zscore.statistic"]                                  # (mean and SD, unless the pipeline says median and MAD)
+    reference = None
+    if spec.region_baseline:
+        if region is None:
+            raise NoBaselineRegion("no baseline region has been chosen for this recording")
+        reference = region_reference(x, ys, options.with_values({"zscore.region_start_s": float(region[0]), "zscore.region_end_s": float(region[1])}))
     pre, post = spec.pre, spec.post
     b0, b1 = spec.baseline
     grid = np.arange(-pre, post + trace_step / 2, trace_step)
@@ -158,17 +167,17 @@ def extract_group_trials(x, y, events, spec, subject, recording="", trace_step=T
                    "trial": number, "event_time": float(t), "valid": False, "reason": "",
                    "baseline_mean": np.nan, "baseline_sd": np.nan, "n_samples": int(len(seg)),
                    "overlap": bool(overlap[number - 1]), **{c: np.nan for c in MEASURE_COLUMNS}}
-            base = seg[(rel >= b0) & (rel <= b1)]
-            if base.size == 0:
+            base = seg[(rel >= b0) & (rel <= b1)] if reference is None else None
+            if base is not None and base.size == 0:
                 row["reason"] = "no samples in the baseline window"
             elif not np.isfinite(seg).all():
                 row["reason"] = "non-finite samples in the window"
             else:
-                mu, sd = baseline_level_and_spread(base, statistic)
+                mu, sd = baseline_level_and_spread(base, statistic) if reference is None else reference
                 row["baseline_mean"], row["baseline_sd"] = float(mu), float(sd)
                 corrected = None
                 if spec.signal == "zscore":
-                    if sd == 0 or sd <= 1e-12 * np.max(np.abs(base)):
+                    if base is not None and (sd == 0 or sd <= 1e-12 * np.max(np.abs(base))):      # (a flat region was refused above)
                         row["reason"] = "flat baseline (no spread to z-score by)"
                     else:
                         corrected = (seg - mu) / sd

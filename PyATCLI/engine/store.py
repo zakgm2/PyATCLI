@@ -10,10 +10,11 @@ So a request names the recording and the splice list it wants, never "the curren
 list (the most recent few), and the same request twice, or after an undo, costs nothing.
 
     ref = {"id": "r1", "splices": [{"mode": "cut_out", "start": 40, "end": 55}],
-           "markers": [...], "signal_labels": {"normalized": "GCaMP"}}
+           "markers": [...], "signal_labels": {"normalized": "GCaMP"}, "pipeline": {"zscore.baseline_start_s": -2.0}}
 
-The markers, highlights, text boxes and signal names in a reference are the caller's own state, put on a shallow copy of the variant (the
-arrays are shared): they decide what an analysis sees without the engine having to keep a second copy of a window's edits in step.
+The markers, highlights, text boxes, signal names and pipeline options in a reference are the caller's own state, put on a shallow copy of the variant (the
+arrays are shared): they decide what an analysis sees without the engine having to keep a second copy of a window's edits in step. The options are only those
+an analysis reads when it runs (the smoothing and the z-score baseline, pipeline.live_override): what the recording was processed with is fixed when it is opened.
 """
 
 import json
@@ -21,6 +22,7 @@ import os
 import shutil
 from collections import OrderedDict
 
+from ..pipeline import live_override
 from ..splice import MODE_CUT_OUT, splice_cut_out, splice_keep_inside
 from ..recording import (HIGHLIGHTS_FILE, TEXT_ANNOTATIONS_FILE, annotation_sidecar_path, apply_signal_labels, apply_splice,
                          legacy_marker_sidecar_path, load_recording, marker_sidecar_path, read_saved_signal_labels, spliced_store_name)
@@ -137,11 +139,16 @@ class Entry:
         splices = _clean(ref["splices"]) if ref.get("splices") is not None else self.initial_splices
         cache = self.cache_for(splices, progress)
         overrides = {k: ref[k] for k in ("markers", "highlights", "text_annotations") if ref.get(k) is not None}
-        if overrides or ref.get("signal_labels"):
+        if overrides or ref.get("signal_labels") or ref.get("pipeline"):
             cache = dict(cache)
             cache.update(overrides)
             if ref.get("signal_labels"):
                 apply_signal_labels(cache, ref["signal_labels"])
+            if ref.get("pipeline"):
+                try:
+                    cache["pipeline"] = live_override(cache.get("pipeline"), ref["pipeline"])
+                except (TypeError, ValueError) as e:
+                    raise OpError(str(e), "invalid_input") from None
         return {"cache": cache, "original_cache": self.base if splices else None, "splices": splices, "warnings": []}
 
     def loaded(self):

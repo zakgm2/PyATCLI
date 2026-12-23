@@ -146,18 +146,20 @@ python -m PyATCLI group run "Output/Group Analysis/Sucrose"
 
 ### group setup
 
-Finds the recordings (a cohort folder is searched, at any depth), lists the markers they share, takes the choices the wizard asks for, checks the design and writes analysis_settings.json. Without --marker it only lists the markers. The defaults are the wizard's.
+Finds the recordings (a cohort folder is searched, at any depth), lists the markers they share, takes the choices the wizard asks for, checks the design and writes analysis_settings.json. Without --marker it only lists the markers. The defaults are the wizard's. Each recording is one subject, unless a design says otherwise: --design FILE is a CSV with the columns folder (a full path, or relative to the CSV) and subject, optionally session (else numbered in the order recorded), and any other column is a factor, such as condition or region. Every combination of factor levels is analysed on its own.
 
 ```
-python -m PyATCLI group setup [options] folders ...
+python -m PyATCLI group setup [options] [folders ...]
 ```
 
 | argument | |
 |---|---|
-| `folders` | a cohort folder to search, or recordings (TDT blocks) |
+| `folders` | a cohort folder to search, or recordings (TDT blocks); leave out with --design |
 
 | option | |
 |---|---|
+| `--design FILE` | the recordings with their subjects, sessions and factors, as a CSV (instead of folders) |
+| `--write-design FILE` | write the recordings as such a CSV, to fill in or to keep |
 | `--name NAME` | the group's name (its folder and its figures' titles) |
 | `--marker, -m NAME` | a marker to compare, as `group setup` lists it; repeat for each |
 | `--exclude RECORDING` | leave a recording out, by its subject name; repeat |
@@ -171,6 +173,10 @@ python -m PyATCLI group setup [options] folders ...
 | `--measure MEASURE` | a measure to compute and test; repeat (default: all five) |
 | `--peak-direction PEAK_DIRECTION` | default absolute |
 | `--decay-fraction DECAY_FRACTION` | how far the trace must fall for the decay time, as a fraction of the peak (default 0.5) |
+| `--compare FACTOR` | with a design that has factors: compare the levels of this one (such as condition), within each animal (its sessions are the observations) and across animals |
+| `--time-cluster` | also test the mean traces point by point, by cluster-based permutation: each response against its baseline and, with --compare, the levels against each other |
+| `--time-bootstrap` | also give bootstrap intervals of the mean responses, and the periods they stay off zero |
+| `--time-option NAME=VALUE` | a setting of those two: cluster_p (0.05), permutations (10000), resamples (5000), consecutive_s (how long an interval must stay off zero), seed (0); repeat for several |
 | `--correction CORRECTION` | multiple-comparison correction (default holm) |
 | `--alpha ALPHA` | significance level (default 0.05) |
 | `--regression REGRESSION` | motion-correction method for every recording (default ols) |
@@ -184,6 +190,8 @@ Examples:
 ```bash
 python -m PyATCLI group setup "D:/cohort" --name Sucrose
 python -m PyATCLI group setup "D:/cohort" --name Sucrose --marker "L1P¹" --marker "L2P¹" --output-folder Output --run
+python -m PyATCLI group setup "D:/cohort" --name Study --write-design design.csv      # a CSV to fill in: subject, session, and a column per factor
+python -m PyATCLI group setup --design design.csv --name Study --marker "L1P¹" --compare condition --output-folder Output --run
 ```
 
 ### group run

@@ -41,7 +41,7 @@ REGRESSION_METHODS = ("ransac", "huber", "ols")
 DENOISE_CUTOFF_HZ = 5
 DENOISE_ORDER = 2
 
-F0_METHODS = ("double_exponential", "single_exponential", "linear", "fitted_isosbestic", "running_median", "running_percentile")
+F0_METHODS = ("double_exponential", "single_exponential", "linear", "fitted_isosbestic", "running_mean", "running_median", "running_percentile", "section_mean")
 MIN_FIT_SAMPLES = 100                    # a baseline or a regression is not fitted to fewer samples than this
 
 
@@ -66,14 +66,24 @@ pipeline.register_step("motion", "Motion correction", 10, [
     pipeline.Option("motion", "exclude_end_s", "seconds_or_none", None, "Leave out until", "The end of the stretch left out of the regression.", minimum=0.0, unit="s"),
 ], check=_check_fit_window, sources=("TDT",))
 
+def _check_f0_section(values):
+    first, last = values["dff.f0_start_s"], values["dff.f0_end_s"]
+    if first is not None and last is not None and not first < last:
+        raise ValueError(f"dff.f0_start_s ({first:g}) must be before dff.f0_end_s ({last:g})")
+
+
 pipeline.register_step("dff", "dF/F baseline (F0)", 20, [
     pipeline.Option("dff", "f0_method", "choice", "double_exponential", "Baseline F0", "What the motion-corrected signal is divided by to make dF/F: a double or a "
                     "single exponential or a straight line fitted to the 465 stream (photobleaching), the 415 stream as fitted to the 465 (dF/F = (465 - fitted 415) / "
-                    "fitted 415, as GuPPy does), or a running median or percentile of the 465 stream.", choices=F0_METHODS),
-    pipeline.Option("dff", "f0_window_s", "float", 60.0, "Running window", "The width of the window a running median or percentile is taken over.", minimum=1.0, unit="s"),
+                    "fitted 415, as GuPPy does), a running mean (a moving average over the whole recording), median or percentile of the 465 stream, or the mean of one section of "
+                    "the 465 stream (section_mean: a single flat F0, which does not follow photobleaching).", choices=F0_METHODS),
+    pipeline.Option("dff", "f0_window_s", "float", 60.0, "Running window", "The width of the window a running mean, median or percentile is taken over.", minimum=1.0, unit="s"),
     pipeline.Option("dff", "f0_percentile", "float", 10.0, "Running percentile", "Which percentile of the window a running percentile baseline takes (the median is 50).",
                     minimum=0.0, maximum=100.0, unit="%"),
-], sources=("TDT",))
+    pipeline.Option("dff", "f0_start_s", "seconds_or_none", None, "F0 section from", "section_mean only: F0 is the mean of the 465 stream from this time (seconds on "
+                    "the recording's time axis). None: from the start.", minimum=0.0, unit="s"),
+    pipeline.Option("dff", "f0_end_s", "seconds_or_none", None, "F0 section until", "section_mean only: where that section ends. None: to the end.", minimum=0.0, unit="s"),
+], check=_check_f0_section, sources=("TDT",))
 
 pipeline.register_step("denoise", "Low-pass filter", 30, [
     pipeline.Option("denoise", "enabled", "bool", True, "Low-pass filter the dF/F", "Filter the dF/F with a zero-phase Butterworth low-pass filter."),
@@ -113,6 +123,14 @@ def _motion_sentence(options, state):
     return f"dF/F was computed by {method} of the 415 nm channel onto the 465 nm channel{window}, with the fitted 415 subtracted"
 
 
+def _f0_section_words(options):
+    """"from 60 s to 120 s", "from the start to 120 s", "over the whole recording": the section a section_mean F0 is taken over."""
+    first, last = options["dff.f0_start_s"], options["dff.f0_end_s"]
+    if first is None and last is None:
+        return "over the whole recording"
+    return f"from {'the start' if first is None else f'{first:g} s'} to {'the end' if last is None else f'{last:g} s'}"
+
+
 @pipeline.sentence("dff", clause=True)
 def _dff_sentence(options, state):
     if state.get("source_type") not in (None, "TDT"):
@@ -123,7 +141,11 @@ def _dff_sentence(options, state):
         return "then divided by the fitted 415 nm channel (dF/F = (465 - fitted 415) / fitted 415)"
     if method == "fitted_isosbestic":
         method = "double_exponential"                       # (what the pipeline does when there is no 415 nm stream to fit)
-    if method == "running_median":
+    if method == "section_mean":
+        baseline = f"the mean of the 465 nm channel {_f0_section_words(options)} (one constant F0)"
+    elif method == "running_mean":
+        baseline = f"a moving average of the 465 nm channel ({window} window)"
+    elif method == "running_median":
         baseline = f"a running median of the 465 nm channel ({window} window)"
     elif method == "running_percentile":
         baseline = f"a running {pipeline.ordinal(round(options['dff.f0_percentile']))} percentile of the 465 nm channel ({window} window)"
@@ -354,6 +376,26 @@ def linear_baseline(y, fs):
     return np.polyval(np.polyfit(x_fit, y_fit, 1), x)
 
 
+def running_mean_baseline(y, fs, window_s):
+    """A moving average of `y` over a window of `window_s` seconds centred on each sample — a window cut short at the ends of the recording, and the mean of
+    the whole recording where the window is longer than it. Worked out for every sample from running sums, so its cost does not grow with the window.
+    Samples that are not finite are left out of the average."""
+    y = as_float64(y)
+    n = len(y)
+    if n == 0:
+        return y.copy()
+    half = max(1, int(round(window_s * fs / 2)))
+    finite = np.isfinite(y)
+    offset = float(y[finite].mean()) if finite.any() else 0.0             # taken off first, so the running sums stay small and exact
+    total = np.concatenate(([0.0], np.cumsum(np.where(finite, y - offset, 0.0))))
+    count = np.concatenate(([0], np.cumsum(finite)))
+    first = np.maximum(np.arange(n) - half, 0)
+    last = np.minimum(np.arange(n) + half + 1, n)
+    used = count[last] - count[first]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return offset + (total[last] - total[first]) / used
+
+
 def running_percentile_baseline(y, fs, window_s, percentile):
     """A running percentile of `y` (the median at 50) over a window of `window_s` seconds centred on each sample — a window cut short at the ends of the
     recording. It is worked out every window/10 seconds and joined by straight lines, so a long recording costs about ten windows' worth of samples per window of
@@ -368,10 +410,28 @@ def running_percentile_baseline(y, fs, window_s, percentile):
     return np.interp(np.arange(n), centres, values)
 
 
-def f0_trend(y, fs, options):
+def section_mean_baseline(y, fs, start_s=None, end_s=None, x=None):
+    """F0 as one number for every sample: the mean of `y` over the samples from `start_s` to `end_s` (both inclusive; None: the start, the end) on the time axis
+    `x` (None: seconds from the first sample at `fs`). Samples that are not finite are left out. ValueError if the section holds fewer than MIN_FIT_SAMPLES."""
+    y = as_float64(y)
+    t = as_float64(x) if x is not None else np.arange(len(y)) / fs
+    inside = np.isfinite(y)
+    if start_s is not None:
+        inside &= t >= start_s
+    if end_s is not None:
+        inside &= t <= end_s
+    if int(inside.sum()) < MIN_FIT_SAMPLES:
+        section = f"{'the start' if start_s is None else f'{start_s:g} s'} to {'the end' if end_s is None else f'{end_s:g} s'}"
+        span = f"it runs from {t[0]:g} to {t[-1]:g} s" if len(t) else "it is empty"
+        raise ValueError(f"the F0 section from {section} holds {int(inside.sum())} samples of the recording ({span}); it needs at least {MIN_FIT_SAMPLES}")
+    return np.full(len(y), y[inside].mean())
+
+
+def f0_trend(y, fs, options, x=None):
     """The baseline fluorescence F0 of `y` (the 465 stream) by the options' method: the double exponential the pipeline has always used by default, a single
-    exponential, a line, or a running median or percentile. ('fitted_isosbestic' is the 415 stream as fitted to the 465, not a trend of the 465: compute_dff takes
-    that one itself; asked of a recording with no 415 stream it falls back to the double exponential, with a warning.)"""
+    exponential, a line, a running mean (moving average), median or percentile, or the mean of one section (on the time axis `x`, needed only for that one).
+    ('fitted_isosbestic' is the 415 stream as fitted to the 465, not a trend of the 465: compute_dff takes that one itself; asked of a recording with no 415
+    stream it falls back to the double exponential, with a warning.)"""
     method = options["dff.f0_method"]
     if method == "fitted_isosbestic":
         warnings.warn("dff.f0_method fitted_isosbestic needs a 415 reference stream, which this recording has not; the double exponential baseline was used.",
@@ -382,6 +442,10 @@ def f0_trend(y, fs, options):
         return single_exponential_baseline(y, fs)
     if method == "linear":
         return linear_baseline(y, fs)
+    if method == "section_mean":
+        return section_mean_baseline(y, fs, options["dff.f0_start_s"], options["dff.f0_end_s"], x=x)
+    if method == "running_mean":
+        return running_mean_baseline(y, fs, options["dff.f0_window_s"])
     percentile = 50.0 if method == "running_median" else options["dff.f0_percentile"]
     return running_percentile_baseline(y, fs, options["dff.f0_window_s"], percentile)
 
@@ -417,8 +481,8 @@ def compute_dff(y_465, y_415, fs, regression_method="ols", progress=None, option
         over, what the dF/F is divided by, the low-pass filter. None: the defaults,
         which are what this function did before they were options.
     x : array or None
-        The time axis of the samples, for the regression's fit window (seconds);
-        None counts from the first sample at `fs`.
+        The time axis of the samples, for the regression's fit window and a
+        section_mean F0 (seconds); None counts from the first sample at `fs`.
 
     Returns
     -------
@@ -467,14 +531,14 @@ def compute_dff(y_465, y_415, fs, regression_method="ols", progress=None, option
             _, trend = correct_bleaching(y_465, fs)
             f0  = np.maximum(trend, 1e-6)
         else:
-            f0  = np.maximum(f0_trend(y_465, fs, options), 1e-6)
+            f0  = np.maximum(f0_trend(y_465, fs, options, x=x), 1e-6)
         plan.begin("Normalising and filtering")
         dff = y_final / f0
     else:
         y_final = y_465
         inlier_fraction = None
         plan.begin("Fitting photobleaching baseline")
-        trend = correct_bleaching(y_final, fs)[1] if options["dff.f0_method"] == "double_exponential" else f0_trend(y_final, fs, options)
+        trend = correct_bleaching(y_final, fs)[1] if options["dff.f0_method"] == "double_exponential" else f0_trend(y_final, fs, options, x=x)
         f0  = np.maximum(trend, 1e-6)
         plan.begin("Normalising and filtering")
         dff = (y_final - f0) / f0

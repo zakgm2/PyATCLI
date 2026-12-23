@@ -156,6 +156,29 @@ def describe_duration(seconds):
     return f"{seconds:.4g} s" if abs(seconds) < 120 else f"{seconds / 60:.4g} min"
 
 
+def spliced_time(t, splices):
+    """Where the time `t` of a recording as recorded lies on the time axis that `splices` ([{"mode", "start", "end"}], in the order they were applied)
+    leave: moved back by every stretch cut out before it. A time inside a stretch that was cut out lands where the cut is. Keeping only a range moves
+    nothing."""
+    t = float(t)
+    for s in splices or ():
+        if s["mode"] == MODE_CUT_OUT:
+            if t >= s["end"]:
+                t -= s["end"] - s["start"]
+            elif t > s["start"]:
+                t = float(s["start"])
+    return t
+
+
+def recorded_time(t, splices):
+    """The reverse of spliced_time: the time of the recording as recorded that `t`, a time on the axis `splices` leave, is."""
+    t = float(t)
+    for s in reversed(list(splices or ())):
+        if s["mode"] == MODE_CUT_OUT and t >= s["start"]:
+            t += s["end"] - s["start"]
+    return t
+
+
 def trim_range(x, first, last):
     """
     The (start, end) of what is left of a recording whose time axis is `x` once `first` seconds are taken off its start and `last` seconds off its end:

@@ -56,8 +56,11 @@ from . import METRIC_LABELS
 
 TESTABLE_AGAINST_ZERO = ("auc", "mean")
 
-FRAME_NAMES = ("descriptives", "subject_means", "models", "fixed_effects", "omnibus", "variance",
-               "estimated_means", "pairwise", "diagnostics", "random_effects")
+FRAME_NAMES = ("descriptives", "subject_means", "session_means", "models", "fixed_effects", "omnibus", "variance",
+               "estimated_means", "pairwise", "diagnostics", "random_effects",
+               "comparisons_within", "comparisons_across", "anova", "session_trends", "session_pairs",
+               "session_traces", "comparison_traces",
+               "time_tests", "time_clusters", "time_bands")
 
 
 @dataclass
@@ -72,6 +75,7 @@ class GroupResults:
     excluded: dict = field(default_factory=dict)
     descriptives: pd.DataFrame = None
     subject_means: pd.DataFrame = None
+    session_means: pd.DataFrame = None                  # a design with sessions: a subject's recordings one by one (empty for a plain group)
     models: pd.DataFrame = None
     fixed_effects: pd.DataFrame = None
     omnibus: pd.DataFrame = None
@@ -80,9 +84,25 @@ class GroupResults:
     pairwise: pd.DataFrame = None
     diagnostics: pd.DataFrame = None
     random_effects: pd.DataFrame = None
+    # A design with sessions or a factor to compare (compare.py); empty otherwise.
+    comparisons_within: pd.DataFrame = field(default_factory=pd.DataFrame)
+    comparisons_across: pd.DataFrame = field(default_factory=pd.DataFrame)
+    anova: pd.DataFrame = field(default_factory=pd.DataFrame)
+    session_trends: pd.DataFrame = field(default_factory=pd.DataFrame)
+    session_pairs: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # The traces a design's figures are drawn from (overlays.py): every recording's, and per level of the compared factor.
+    session_traces: pd.DataFrame = field(default_factory=pd.DataFrame)
+    comparison_traces: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # Time-resolved tests (timetests.py), where the spec asks for them; empty otherwise.
+    time_tests: pd.DataFrame = field(default_factory=pd.DataFrame)
+    time_clusters: pd.DataFrame = field(default_factory=pd.DataFrame)
+    time_bands: pd.DataFrame = field(default_factory=pd.DataFrame)
     notes: list = field(default_factory=list)
     software: dict = field(default_factory=dict)
     files: list = field(default_factory=list)          # paths written by report.write_group_results
+    # A design with factors: {cell label: GroupResults of that cell's recordings alone}, in order. The tables above then hold every cell's rows, each marked
+    # with a "cell" column and one per factor; `traces` is empty (they are in the cells).
+    cells: dict = field(default_factory=dict)
 
     def frames(self):
         """{name: DataFrame} of every table, the trial table first."""
@@ -106,6 +126,24 @@ def subject_means(trials, measures, markers):
             rows.append((subject, marker, measure, int(len(vals)), float(vals.mean())))
     out = pd.DataFrame(rows, columns=["subject", "marker", "measure", "n", "mean"])
     return _sorted(out, measures, markers)
+
+
+def session_means(trials, measures, markers):
+    """Mean of each measure over the valid trials of every subject x session x marker: a subject's recordings one by one, where the subject means pool them.
+    `trials` needs a "session" column. Long format: subject, session, marker, measure, n, mean."""
+    columns = ["subject", "session", "marker", "measure", "n", "mean"]
+    valid = trials[trials["valid"].astype(bool)] if len(trials) else trials
+    rows = []
+    for measure in measures:
+        if not len(valid):
+            continue
+        sub = valid[valid[measure].notna()]
+        for (subject, session, marker), vals in sub.groupby(["subject", "session", "marker"], sort=False)[measure]:
+            rows.append((subject, int(session), marker, measure, int(len(vals)), float(vals.mean())))
+    measure_order = {m: i for i, m in enumerate(measures)}
+    marker_order = {m: i for i, m in enumerate(markers)}
+    rows.sort(key=lambda r: (measure_order[r[3]], marker_order.get(r[2], len(marker_order)), str(r[0]), r[1]))
+    return pd.DataFrame(rows, columns=columns)
 
 
 def _sorted(df, measures=None, markers=None):
@@ -357,7 +395,7 @@ def analyse_measure(d, measure, markers, basis, correction="holm", alpha=0.05):
 
 
 # ---- the whole analysis -------------------------------------------------------------------------
-def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, excluded=None):
+def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, excluded=None, fit=True):
     """
     Descriptives, mixed models and pairwise comparisons for every measure in spec.metrics, on both bases.
 
@@ -372,6 +410,9 @@ def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, 
     traces, trace_grid, excluded
         Carried into the result unchanged (mean traces per subject and marker, their time axis, and the
         events left out for not having a full window) for the plots and the report.
+    fit : bool
+        False describes without testing: no model is fitted (said in one note), for a cell of a design that
+        has a single subject.
 
     Returns
     -------
@@ -393,6 +434,9 @@ def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, 
                                   "no value (the trace never fell to the decay level, or there was no peak to fall from) "
                                   "and are left out of its models."})
         for basis in ("trials", "means"):
+            if not fit:
+                models.append({"measure": measure, "basis": basis, "status": "not fitted"})
+                continue
             if basis == "trials":
                 d = valid[valid[measure].notna() & valid["marker"].isin(markers)][["subject", "marker", measure]] if len(valid) else pd.DataFrame(columns=["subject", "marker", "y"])
                 d = d.rename(columns={measure: "y"}).reset_index(drop=True)
@@ -408,6 +452,9 @@ def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, 
             if len(out["diagnostics"]):
                 diag.append(out["diagnostics"].assign(measure=measure))
     plan.done()
+    if not fit:
+        notes.append({"level": "warning", "measure": "", "text": "Only one subject: nothing can be tested, so no model was fitted; the numbers are "
+                                                                "descriptive."})
     for measure in measures:
         label = METRIC_LABELS.get(measure, measure)
         p = {}
@@ -435,7 +482,7 @@ def fit_group_models(trials, spec, progress=None, traces=None, trace_grid=None, 
 
     results = GroupResults(
         spec=spec, trials=trials, traces=traces or {}, trace_grid=trace_grid, excluded=excluded or {},
-        descriptives=descriptives(trials, means, measures, markers), subject_means=means,
+        descriptives=descriptives(trials, means, measures, markers), subject_means=means, session_means=pd.DataFrame(),
         models=frame(models, ["measure", "basis", "status"]),
         fixed_effects=frame(fixed, ["measure", "basis", "term"]),
         omnibus=frame(omni, ["measure", "basis", "test"]),

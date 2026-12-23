@@ -15,7 +15,7 @@ from scipy.signal import find_peaks
 from ..numeric import as_float64
 from ..progress import Plan
 from .shared import estimate_sample_rate
-from .zscore_peth import get_zscore_slice
+from .zscore_peth import get_zscore_slice, region_reference
 
 DEFAULT_START_BUFFER_S = 10.0    # seconds at the start of a recording in which find_significant_peaks reports nothing
 DEFAULT_SHUFFLES = 1000          # shuffled event trains shuffle_null_near_events uses
@@ -163,8 +163,9 @@ def find_peak_near_events(time_array, signal, event_times, pre, post,
     time_array = as_float64(time_array)
     signal = as_float64(signal)
     results = []
+    reference = region_reference(time_array, signal, options)
     for t in Plan(progress, [("Searching for peaks", 1)]).track("Searching for peaks", event_times):
-        seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options)
+        seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options, reference=reference)
         if seg_x is None or len(seg_x) == 0:
             results.append({"event_time": t, "found": False, "peak_time": None,
                              "latency": None, "z_score": None, "kind": None})
@@ -226,10 +227,10 @@ def holm_adjust(p_values):
     return adjusted
 
 
-def _window_stat(time_array, signal, t, pre, post, include_troughs, options=None):
+def _window_stat(time_array, signal, t, pre, post, include_troughs, options=None, reference=None):
     """|z| of the sample find_peak_near_events takes in the window around t (what it compares with z_threshold), or NaN
     when the window holds no samples."""
-    seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options)
+    seg_x, seg_z = get_zscore_slice(time_array, signal, t, pre=pre, post=post, options=options, reference=reference)
     if seg_x is None or len(seg_x) == 0:
         return np.nan
     return abs(_best_in_window(seg_z, include_troughs)[1])
@@ -299,14 +300,15 @@ def shuffle_null_near_events(time_array, signal, event_times, pre, post, z_thres
         out["reason"] = "no event has a complete window inside the recording"
         return out
 
-    observed = np.array([_window_stat(time_array, signal, t, pre, post, include_troughs, options) for t in times])
+    reference = region_reference(time_array, signal, options)                  # (the shuffles cut thousands of windows of the one recording)
+    observed = np.array([_window_stat(time_array, signal, t, pre, post, include_troughs, options, reference) for t in times])
     base = times[movable]
     rng = np.random.default_rng(seed)
     offsets = rng.uniform(0.0, span, n_shuffles)
     shifted_stats = np.empty((n_shuffles, base.size))
     for k in Plan(progress, [("Shuffling event times", 1)]).track("Shuffling event times", range(n_shuffles)):
         shifted = lo + np.mod(base - lo + offsets[k], span)
-        shifted_stats[k] = [_window_stat(time_array, signal, t, pre, post, include_troughs, options) for t in shifted]
+        shifted_stats[k] = [_window_stat(time_array, signal, t, pre, post, include_troughs, options, reference) for t in shifted]
 
     hits = shifted_stats >= z_threshold                     # NaN (a window in a gap) compares False
     null_counts = hits.sum(axis=1)

@@ -37,7 +37,8 @@ _TRUE, _FALSE = ("true", "yes", "on", "1"), ("false", "no", "off", "0")
 @dataclass(frozen=True)
 class Option:
     """One option of a step. `kind` says what a value is: "choice" (one of `choices`), "bool", "float" or "int" (between `minimum` and `maximum`, inclusive,
-    where given) or "seconds_or_none" (a time in seconds, or None for "not set"). `label` and `doc` are what a person reads in the app's dialog."""
+    where given) or "seconds_or_none" (a time in seconds, or None for "not set"). `label` and `doc` are what a person reads in the app's dialog. `per_recording`
+    marks a value that is only meaningful for one recording (a time on its axis): it is chosen on the recording and saved with it, not set once for all."""
     step: str
     key: str
     kind: str
@@ -48,6 +49,7 @@ class Option:
     minimum: float = None
     maximum: float = None
     unit: str = ""
+    per_recording: bool = False
 
     def __post_init__(self):
         if self.kind not in _KINDS:
@@ -121,16 +123,17 @@ class Step:
     sentence: object = None
     clause: bool = False             # the sentence is a clause of the one that says how the dF/F was made (methods.py), not a sentence of its own
     sources: tuple = None            # the kinds of recording the step applies to ("TDT"); None: all of them
+    live: bool = False               # an analysis reads its options when it runs (nothing was made with them at load): they can be changed on an open recording
 
 
 STEPS = {}          # step name -> Step
 OPTIONS = {}        # "step.key" -> Option
 
 
-def register_step(name, title, order, options=(), check=None, sources=None):
+def register_step(name, title, order, options=(), check=None, sources=None, live=False):
     """Declares a step of the pipeline and its options (see the module docstring). `sources` are the kinds of recording the step applies to (a recording's
-    cache["source"]: "TDT"; the motion correction and the dF/F only exist for TDT), None for all of them. Declaring it again replaces it (a module can be imported
-    twice in a test run)."""
+    cache["source"]: "TDT"; the motion correction and the dF/F only exist for TDT), None for all of them. `live` says its options are only read when an analysis
+    runs, so a recording that is open can be given other values (live_override). Declaring it again replaces it (a module can be imported twice in a test run)."""
     options = tuple(options)
     for option in options:
         if option.step != name:
@@ -139,7 +142,7 @@ def register_step(name, title, order, options=(), check=None, sources=None):
     for old in previous.options if previous else ():
         OPTIONS.pop(old.name, None)
     STEPS[name] = Step(name, title, order, options, check, previous.sentence if previous else None, previous.clause if previous else False,
-                       tuple(sources) if sources else None)
+                       tuple(sources) if sources else None, live)
     OPTIONS.update({o.name: o for o in options})
     return STEPS[name]
 
@@ -246,11 +249,13 @@ class PipelineOptions:
 
 def describe():
     """The registry as plain data, for a program that shows or asks for the options (the app's Pipeline dialog, `python -m PyATCLI pipeline`):
-    {"steps": [{"name", "title", "sources", "options": [{"name", "key", "kind", "default", "label", "doc", "choices", "minimum", "maximum", "unit"}]}],
+    {"steps": [{"name", "title", "sources", "options": [{"name", "key", "kind", "default", "label", "doc", "choices", "minimum", "maximum", "unit",
+    "per_recording"}]}],
     "defaults": {name: default}}. A step's "sources" lists the kinds of recording it applies to (["TDT"]); None: all of them."""
     return {"steps": [{"name": step.name, "title": step.title, "sources": list(step.sources) if step.sources else None,
                        "options": [{"name": o.name, "key": o.key, "kind": o.kind, "default": o.default, "label": o.label, "doc": o.doc, "choices": list(o.choices),
-                                    "minimum": o.minimum, "maximum": o.maximum, "unit": o.unit} for o in step.options]} for step in steps()],
+                                    "minimum": o.minimum, "maximum": o.maximum, "unit": o.unit, "per_recording": o.per_recording} for o in step.options]}
+                      for step in steps()],
             "defaults": defaults()}
 
 
@@ -268,6 +273,19 @@ def parse_assignments(items):
             raise ValueError(f"unknown pipeline option {name!r}; the options are: {', '.join(OPTIONS)}")
         out[name] = OPTIONS[name].parse(text)
     return out
+
+
+def live_override(options, overrides):
+    """`options` ({name: value}, or None for the defaults) as a dict of every option, with `overrides` on top. Only the options an analysis reads when it runs
+    (the steps declared `live`: the smoothing and the z-score baseline) can be put on a recording that is already open; ValueError for one that the recording
+    was processed with at load, for a name that is not an option and for a value an option does not accept."""
+    ensure_loaded()
+    overrides = dict(overrides or {})
+    fixed = sorted(name for name in overrides if name in OPTIONS and not STEPS[OPTIONS[name].step].live)
+    if fixed:
+        raise ValueError(f"{', '.join(fixed)}: a recording is processed with {'this option' if len(fixed) == 1 else 'these options'} when it is opened; "
+                         "open it again to change them")
+    return PipelineOptions.from_dict(options).with_values(overrides).to_dict()
 
 
 def options_of(cache):

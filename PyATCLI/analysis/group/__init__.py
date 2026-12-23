@@ -6,9 +6,12 @@ event-locked responses measured in every recording of a group, reduced to a few
 numbers per trial, and compared with a linear mixed-effects model.
 
 What is analysed
-    Every recording in the group is one subject. The variables are event markers
-    (lever presses, notes, ...); a trial is one occurrence of a marker, taken from
-    the recording exactly as the single-recording Event PETH takes it. Each trial
+    Every recording belongs to a subject (an animal). In the plain design each subject
+    has one recording; a study can also record the same animals several times (sessions)
+    and under several conditions or in several places (named factors): design.py. The
+    variables are event markers (lever presses, notes, ...); a trial is one occurrence
+    of a marker, taken from the recording exactly as the single-recording Event PETH
+    takes it. Each trial
     is a window around its event: [-pre, +post] seconds. Inside it, a baseline
     window and a response window (both in seconds relative to the event) define
     the numbers computed per trial:
@@ -44,6 +47,17 @@ How it is analysed (stats.py)
     analysis is repeated on subject x marker means as a check that does not rely on trials
     being independent.
 
+    With factors, every combination of their levels (a "cell", such as "sucrose, NaC") is
+    analysed in this way on its own; nothing is pooled across cells. A subject's sessions in a
+    cell are pooled there: all its trials count as that subject's, and the tests count subjects.
+    The levels of one factor (`compare`) can be compared with each other, within each animal
+    (its sessions are the observations) and across animals, and sessions are compared with
+    each other: compare.py.
+
+    On request (`time_tests`) the mean traces are also tested point by point: where a response
+    differs from its baseline, and where the levels of `compare` differ from each other
+    (cluster-based permutation, bootstrap intervals): timetests.py.
+
 This file has the parts needed before any signal is loaded: the settings object
 (GroupSpec), and checks on the design (which markers the recordings share, how many
 trials each subject would contribute, whether trials overlap). trials.py slices the
@@ -64,6 +78,11 @@ from dataclasses import dataclass, field, fields
 import numpy as np
 
 from ...sources.processing_TDT import REGRESSION_METHODS
+from ..timewise import TimeTests
+from .design import (assign_sessions, cell_label, cells, design_problems, design_table, factor_levels, factor_names, is_designed, match_design,
+                     read_design, recording_labels, write_design)
+
+# (comparison_plan is brought in at the end of this file: compare.py imports the labels below.)
 
 METRICS = ("auc", "peak", "mean", "latency", "decay")
 METRIC_LABELS = {
@@ -94,7 +113,8 @@ class GroupSpec:
     """Everything the user decides for one group analysis; saved as JSON next to the results."""
 
     group_name: str = ""
-    # [{"subject": name, "folder": path}, ...] — one entry per recording, subject names unique.
+    # [{"subject": name, "folder": path}, ...] — one entry per recording. With a design (design.py) an entry also has "factors": {name: level} and
+    # "session": a whole number, and a subject can have several recordings.
     subjects: list = field(default_factory=list)
     # Marker names as PyAT lists them: a store's name plus a superscript 1 (onset) or 0 (offset),
     # or a note's own text.
@@ -122,9 +142,20 @@ class GroupSpec:
     # recording has saved for itself (saved_state.set_pipeline); the zscore.statistic one also decides how a trial's baseline is taken. {}: each recording's own
     # saved choices, else the defaults. The smoothing and the baseline window above are the group's own; GroupSpec.from_pipeline starts them from the options.
     pipeline: dict = field(default_factory=dict)
+    # A design with factors: the factor whose levels are compared with each other (compare.py), within each combination of the other factors: within each
+    # animal, its sessions being the observations, and across animals. None: nothing is compared across cells.
+    compare: str | None = None
+    # Time-resolved tests of the mean traces (timetests.py): analysis/timewise.TimeTests as {setting: value}, only what is not its default. {}: none.
+    time_tests: dict = field(default_factory=dict)
 
     def to_dict(self):
         d = {f.name: getattr(self, f.name) for f in fields(self)}
+        if self.compare is None:
+            del d["compare"]                                   # (a group that compares nothing is saved as it always was)
+        if not self.time_tests:
+            del d["time_tests"]
+        else:
+            d["time_tests"] = dict(self.time_tests)
         d["baseline"] = list(self.baseline)
         d["response"] = list(self.response)
         return d
@@ -156,6 +187,13 @@ class GroupSpec:
         spec.response = tuple(spec.response)
         return spec
 
+    @property
+    def region_baseline(self):
+        """Whether every trial is baseline-corrected against one region of its recording (the pipeline option zscore.reference recording_region) instead of
+        the baseline window before it. Each recording's region is its entry's "region" ([from, to], seconds of the recording as recorded), else the one
+        in `pipeline` (the same times for all), else the one saved with the recording (run.recording_regions)."""
+        return isinstance(self.pipeline, dict) and self.pipeline.get("zscore.reference") == "recording_region"
+
     def window_problems(self):
         """Just the rules for the window around the event, its baseline and its response window."""
         out = []
@@ -163,7 +201,9 @@ class GroupSpec:
             out.append("The window needs a positive number of seconds before and after the event.")
             return out
         b0, b1 = self.baseline
-        if not (_finite(b0) and _finite(b1) and b0 < b1):
+        if self.region_baseline:                              # (no baseline window before the events: each recording's region is the baseline)
+            pass
+        elif not (_finite(b0) and _finite(b1) and b0 < b1):
             out.append("The baseline window must run from an earlier to a later time.")
         elif b0 < -self.pre or b1 > 0:
             out.append(f"The baseline window must lie between -{self.pre:g} s and 0 s "
@@ -179,14 +219,20 @@ class GroupSpec:
     def problems(self):
         """Everything that makes this spec unusable, as plain sentences (empty list = fine)."""
         out = []
-        names = [s.get("subject", "") for s in self.subjects]
         if len(self.subjects) < 2:
             out.append("Pick at least two recordings: a group comparison needs more than one subject.")
-        if any(not str(n).strip() for n in names):
-            out.append("Every subject needs a name.")
-        elif len(set(names)) != len(names):
-            dupes = sorted({n for n in names if names.count(n) > 1})
-            out.append("Subject names must be unique (repeated: " + ", ".join(dupes) + ").")
+        wrong = design_problems(self.subjects)
+        out.extend(wrong)
+        if not wrong and len(self.subjects) >= 2 and len({str(s.get("subject", "")).strip() for s in self.subjects}) < 2:
+            out.append("The recordings are all of one subject: a group analysis needs at least two animals.")
+        if not wrong and self.compare is not None:
+            levels = factor_levels(self.subjects).get(self.compare)
+            if levels is None:
+                names = factor_names(self.subjects)
+                out.append(f"The factor to compare, '{self.compare}', is not one of the design's factors" + (f" ({', '.join(names)})." if names else
+                                                                                                         ": it has none."))
+            elif len(levels) < 2:
+                out.append(f"'{self.compare}' has one level only ({levels[0]}): there is nothing to compare.")
 
         if not self.markers:
             out.append("Pick at least one marker.")
@@ -194,6 +240,10 @@ class GroupSpec:
             out.append("Each marker can only be picked once.")
 
         out.extend(self.window_problems())
+        for entry in self.subjects:
+            region = entry.get("region") if isinstance(entry, dict) else None
+            if region is not None and not (isinstance(region, (list, tuple)) and len(region) == 2 and all(_finite(v) for v in region) and region[0] < region[1]):
+                out.append(f"{entry.get('subject', '?')}: a baseline region is two times in seconds, an earlier and a later one, not {region!r}.")
 
         if not self.metrics:
             out.append("Pick at least one measure (AUC, peak, ...).")
@@ -213,6 +263,11 @@ class GroupSpec:
             out.append("The significance level must be between 0 and 1.")
         if self.regression_method not in REGRESSION_METHODS:
             out.append(f"Regression method must be one of {', '.join(REGRESSION_METHODS)}.")
+        if self.time_tests:
+            try:
+                out.extend(TimeTests.from_dict(self.time_tests).problems())
+            except (TypeError, ValueError) as e:
+                out.append(f"Time tests: {e}.")
         if not isinstance(self.pipeline, dict):
             out.append("The pipeline options must be {option name: value}.")
         else:
@@ -234,7 +289,7 @@ def marker_index(scans):
 
     Parameters
     ----------
-    scans : list of {"subject": str, "groups": {marker name: [event times]}, ...}
+    scans : list of {"subject": str, "groups": {marker name: [event times]}, ...}, one per recording
 
     Returns
     -------
@@ -250,7 +305,7 @@ def marker_index(scans):
             entry = index.setdefault(name, {"recordings": 0, "events": 0, "per_subject": {}})
             entry["recordings"] += 1
             entry["events"] += len(times)
-            entry["per_subject"][sc["subject"]] = len(times)
+            entry["per_subject"][sc["subject"]] = entry["per_subject"].get(sc["subject"], 0) + len(times)
     return index
 
 
@@ -262,7 +317,7 @@ def common_markers(scans):
 
 def design_summary(scans, markers, pre, post):
     """
-    How many trials each subject would contribute per marker, worked out from the event
+    How many trials each recording would contribute per marker, worked out from the event
     times alone (no signal is loaded), plus the problems worth knowing about first.
 
     A trial is *usable* if its whole window, [event - pre, event + post], lies inside the
@@ -273,7 +328,8 @@ def design_summary(scans, markers, pre, post):
     Parameters
     ----------
     scans : list of {"subject", "groups": {marker: [event times]}, "t_range": (first, last)
-            sample time, or None if unknown}
+            sample time, or None if unknown}, one per recording, with "factors" and "session"
+            where the design has them
     markers : list of marker names to summarise
     pre, post : float
         Seconds before and after each event.
@@ -281,16 +337,24 @@ def design_summary(scans, markers, pre, post):
     Returns
     -------
     dict with
-        cells : {subject: {marker: {"events", "usable", "overlapping"}}} ("overlapping"
-            counts usable trials whose window shares samples with another usable trial's)
+        cells : {recording: {marker: {"events", "usable", "overlapping"}}}, keyed by
+            design.recording_labels (the subject's name, when each has one recording);
+            "overlapping" counts usable trials whose window shares samples with another
+            usable trial's
+        recordings : [{"label", "subject", "cell", "session"}], in the order given
+        design_cells : {cell ("" without factors): {"subjects": [...], "recordings": n}}
         markers : {marker: {"events", "usable", "overlapping", "subjects_with_trials",
-            "min_usable", "max_usable"}} (min/max across subjects, zeros included)
-        n_subjects : number of subjects
+            "min_usable", "max_usable"}} (min/max across recordings, zeros included)
+        n_subjects : number of subjects (animals)
+        n_recordings : number of recordings
         warnings : list of {"level": "warning" | "info", "text": str}
     """
     span = pre + post
-    cells = {}
-    for sc in scans:
+    labels = recording_labels(scans)
+    names = factor_names(scans)
+    designed = is_designed(scans)
+    table = {}
+    for sc, label in zip(scans, labels):
         t0, t1 = sc.get("t_range") or (-math.inf, math.inf)
         row = {}
         for m in markers:
@@ -302,31 +366,40 @@ def design_summary(scans, markers, pre, post):
                 overlap[:-1] |= close
                 overlap[1:] |= close
             row[m] = {"events": int(len(times)), "usable": int(len(usable)), "overlapping": int(overlap.sum())}
-        cells[sc["subject"]] = row
+        table[label] = row
+    recordings = [{"label": label, "subject": sc["subject"], "cell": cell_label(sc, names), "session": sc.get("session")}
+                  for sc, label in zip(scans, labels)]
+    design_cells = {}
+    for r in recordings:
+        entry = design_cells.setdefault(r["cell"], {"subjects": [], "recordings": 0})
+        entry["recordings"] += 1
+        if r["subject"] not in entry["subjects"]:
+            entry["subjects"].append(r["subject"])
 
     per_marker = {}
     for m in markers:
-        usable = [cells[s][m]["usable"] for s in cells]
+        usable = [table[s][m]["usable"] for s in table]
         per_marker[m] = {
-            "events": sum(cells[s][m]["events"] for s in cells),
+            "events": sum(table[s][m]["events"] for s in table),
             "usable": sum(usable),
-            "overlapping": sum(cells[s][m]["overlapping"] for s in cells),
-            "subjects_with_trials": sum(1 for u in usable if u > 0),
+            "overlapping": sum(table[s][m]["overlapping"] for s in table),
+            "subjects_with_trials": len({r["subject"] for r in recordings if table[r["label"]][m]["usable"] > 0}),
             "min_usable": min(usable) if usable else 0,
             "max_usable": max(usable) if usable else 0,
         }
 
     warnings = []
-    n_subjects = len(scans)
+    n_recordings = len(scans)
+    n_subjects = len({sc["subject"] for sc in scans})
     for m in markers:
         info = per_marker[m]
-        missing = [s for s in cells if cells[s][m]["usable"] == 0]
+        missing = [s for s in table if table[s][m]["usable"] == 0]
         if info["usable"] == 0:
             warnings.append({"level": "warning", "text": f"'{m}' has no usable trials in any recording."})
         elif missing:
             shown = ", ".join(missing[:4]) + (f" and {len(missing) - 4} more" if len(missing) > 4 else "")
             warnings.append({"level": "warning",
-                             "text": f"'{m}': {len(missing)} of {n_subjects} subjects have no usable trials "
+                             "text": f"'{m}': {len(missing)} of {n_recordings} {'recordings' if designed else 'subjects'} have no usable trials "
                                      f"({shown}); they will not contribute to it."})
         if info["usable"]:
             share = info["overlapping"] / info["usable"]
@@ -337,12 +410,38 @@ def design_summary(scans, markers, pre, post):
             elif share > 0:
                 warnings.append({"level": "info",
                                  "text": f"'{m}': {share:.0%} of trials share samples with another trial's window."})
+    warnings.extend(_subject_count_warnings(design_cells, n_subjects, bool(names)))
+    return {"cells": table, "recordings": recordings, "design_cells": design_cells, "markers": per_marker, "n_subjects": n_subjects,
+            "n_recordings": n_recordings, "warnings": warnings}
+
+
+def _subject_count_warnings(design_cells, n_subjects, factored):
+    """What there is to say about how few animals there are: of the whole group, or, when the cells are analysed on their own, of each cell."""
+    if factored:
+        counts = {cell: len(info["subjects"]) for cell, info in design_cells.items()}
+        out = []
+        alone = [cell for cell, n in counts.items() if n < 2]
+        if alone:
+            out.append({"level": "warning", "text": f"Only one subject in {'; '.join(alone)}: nothing can be tested within such a combination on "
+                                                    "its own, so its numbers are descriptive."})
+        few = {cell: n for cell, n in counts.items() if 2 <= n < MIN_SUBJECTS_RELIABLE}
+        if few:
+            out.append({"level": "warning", "text": "Few subjects (" + "; ".join(f"{cell}: {n}" for cell, n in few.items()) + "): a mixed model "
+                                                    "cannot estimate how much subjects differ reliably with so few, and a test has very little power."})
+        if not alone and not few and counts and min(counts.values()) < MIN_SUBJECTS_APPROXIMATE_P:
+            out.append({"level": "info", "text": f"With as few as {min(counts.values())} subjects in a cell the mixed model's p-values (Wald z tests, no "
+                                                 "small-sample correction) are approximate and lean optimistic."})
+        return out
     if n_subjects < MIN_SUBJECTS_RELIABLE:
-        warnings.append({"level": "warning",
-                         "text": f"Only {n_subjects} subjects: a mixed model cannot estimate how much subjects "
-                                 "differ reliably with so few."})
-    elif n_subjects < MIN_SUBJECTS_APPROXIMATE_P:
-        warnings.append({"level": "info",
-                         "text": f"With {n_subjects} subjects the mixed model's p-values (Wald z tests, no small-sample "
-                                 "correction) are approximate and lean optimistic."})
-    return {"cells": cells, "markers": per_marker, "n_subjects": n_subjects, "warnings": warnings}
+        return [{"level": "warning",
+                 "text": f"Only {n_subjects} subjects: a mixed model cannot estimate how much subjects "
+                         "differ reliably with so few."}]
+    if n_subjects < MIN_SUBJECTS_APPROXIMATE_P:
+        return [{"level": "info",
+                 "text": f"With {n_subjects} subjects the mixed model's p-values (Wald z tests, no small-sample "
+                         "correction) are approximate and lean optimistic."}]
+    return []
+
+
+from .compare import ALL as ALL_STRATUM, ALL_ANIMALS, comparison_plan                    # noqa: E402 - compare.py needs what is defined above
+from .overlays import animal_matrix, comparison_points, recording_matrix                    # noqa: E402

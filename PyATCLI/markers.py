@@ -69,3 +69,19 @@ def group_markers_by_name(cache, store_labels=None):
     for name in groups:
         groups[name].sort()
     return groups
+
+
+def pool_events(groups, names):
+    """{time: [names]} of the occurrences of the events `names` (keys of `groups`, {name: times}) taken together as one event, in time order: an
+    instant that two of them share is one occurrence, and lists both. The keys are the pooled event's times."""
+    found = {}
+    for name in dict.fromkeys(names):
+        for t in groups[name]:
+            found.setdefault(float(t), []).append(name)
+    return {t: found[t] for t in sorted(found)}
+
+
+def pooled_event_name(names):
+    """What events averaged together are called when no name is given: "A + B + C", or "A + B + 3 more"."""
+    names = list(dict.fromkeys(names))
+    return " + ".join(names) if len(names) <= 3 else f"{names[0]} + {names[1]} + {len(names) - 2} more"

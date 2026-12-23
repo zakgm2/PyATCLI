@@ -138,6 +138,7 @@ class TestTheDeclaredTablesAreWhatTheAnalysesMake(unittest.TestCase):
         yield "fft_window", {"center_s": 30.0}
         yield "curve_fit", {"t1_s": 20.0, "t2_s": 40.0}
         yield "event_peth", {"event": name}
+        yield "event_peth", {"event": name, "time_cluster": True, "time_bootstrap": True, "time_alpha": 0.1}       # (5 trials: an interval at 0.1)
         yield "event_compare", {}
         yield "event_compare", {"events": [name]}
         yield "peak_finder", {}
@@ -184,13 +185,23 @@ class TestTheDeclaredOutputsAreWhatIsWritten(TempDirCase):
         load, _ = simulated_loader()
         results = run_group_analysis(spec, out_dir=folder, load=load)
         self.assertEqual(set(declared["tables"]), set(TABLE_FILES), "a table with columns declared and no file, or a file with no columns declared")
+        again = simulated_spec()                          # the tables only a design makes: the same animals, each recorded twice under two conditions
+        again.subjects = [{"subject": s["subject"], "folder": f"{s['folder']}#{condition}{session}", "factors": {"condition": condition}}
+                          for s in again.subjects for condition in ("a", "b") for session in (1, 2)]
+        again.compare = "condition"
+        again.time_tests = {"cluster": True, "bootstrap": True}
+        designed_folder = os.path.join(self.tmp, "D")
+        designed = run_group_analysis(again, out_dir=designed_folder, load=lambda f, *a, **k: load(f.split("#")[0], *a, **k))
+        only_a_design = {"session_means", "comparisons_within", "comparisons_across", "anova", "session_trends", "session_pairs", "session_traces",
+                         "comparison_traces", "time_tests", "time_clusters", "time_bands"}       # (the time tables because it also asks for time tests)
         for name, columns in declared["tables"].items():
+            made, where = (designed, designed_folder) if name in only_a_design else (results, folder)
             with self.subTest(table=name):
-                frame = results.frames().get(name) if name != "mean_traces" else trace_frame(results)
+                frame = made.frames().get(name) if name != "mean_traces" else trace_frame(made)
                 self.assertGreater(len(frame), 0, f"the simulated analysis makes no {name}: the declaration cannot be checked")
                 self.assertEqual([c for c in columns if c not in frame.columns], [], f"{name} lacks declared columns")
-                self.assertEqual(os.path.basename(os.path.join(folder, declared["files"][name])), TABLE_FILES[name])
-                self.assertTrue(os.path.isfile(os.path.join(folder, declared["files"][name])))
+                self.assertEqual(os.path.basename(os.path.join(where, declared["files"][name])), TABLE_FILES[name])
+                self.assertTrue(os.path.isfile(os.path.join(where, declared["files"][name])))
         for role, filename in (("settings", GROUP_SETTINGS_FILENAME), ("report", REPORT_FILENAME), ("notes", NOTES_FILENAME)):
             with self.subTest(file=role):
                 self.assertEqual(declared["files"][role], filename)

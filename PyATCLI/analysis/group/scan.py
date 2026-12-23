@@ -16,7 +16,20 @@ import os
 from ...markers import group_markers_by_name
 from ...sources.processing_TDT import scan_tdt_markers, validate_tdt_folder
 from ...progress import Plan
-from ...recording import read_saved_markers, read_saved_splices
+from ...recording import read_saved_markers, read_saved_pipeline, read_saved_splices
+
+REGION_OPTIONS = ("zscore.region_start_s", "zscore.region_end_s")
+
+
+def saved_region(folder):
+    """(from, to) of the baseline region saved with a recording (seconds of the recording as recorded), or None: none saved, or a saved file that
+    cannot be read."""
+    try:
+        saved = read_saved_pipeline(folder)
+    except Exception:                                            # noqa: BLE001 - an unreadable file says nothing about a region
+        return None
+    region = tuple(saved.get(name) for name in REGION_OPTIONS)
+    return None if None in region else region
 
 
 def default_subject_names(folders, base_path):
@@ -40,6 +53,7 @@ def scan_recording(folder, base_path, store_labels=None, progress=None):
                     analyses would offer, under the same names
         t_range     (first, last sample time) after any saved splices, or None
         n_events, n_splices (applied), n_splices_saved, n_saved_markers,
+        region (the baseline region saved with it, [from, to] in seconds as recorded, or None),
         block_name, start_time, warnings (things skipped, in words), error (None, or why the
         recording could not be read at all — then `groups` is empty).
     """
@@ -49,7 +63,7 @@ def scan_recording(folder, base_path, store_labels=None, progress=None):
         "label": os.path.relpath(folder, base_path).replace("\\", "/"),
         "groups": {}, "t_range": None, "n_events": 0,
         "n_splices": 0, "n_splices_saved": 0, "n_saved_markers": 0,
-        "block_name": None, "start_time": None, "warnings": [], "error": None,
+        "region": None, "block_name": None, "start_time": None, "warnings": [], "error": None,
     }
     try:
         valid, message = validate_tdt_folder(folder)
@@ -61,6 +75,8 @@ def scan_recording(folder, base_path, store_labels=None, progress=None):
         except Exception as e:
             result["warnings"].append(f"Saved splices could not be read ({e}); the recording is used as recorded.")
         result["n_splices_saved"] = len(splices)
+        region = saved_region(folder)
+        result["region"] = None if region is None else [float(v) for v in region]
 
         scan = scan_tdt_markers(folder, splices=splices or None, progress=progress)
 

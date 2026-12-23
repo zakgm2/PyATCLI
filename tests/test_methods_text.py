@@ -34,6 +34,8 @@ CHANGES = {
     "dff.f0_method": ({"dff.f0_method": "single_exponential"}, ["then divided by a single-exponential photobleaching baseline fitted to the 465 nm channel"]),
     "dff.f0_window_s": ({"dff.f0_method": "running_median", "dff.f0_window_s": 30.0}, ["then divided by a running median of the 465 nm channel (30 s window)"]),
     "dff.f0_percentile": ({"dff.f0_method": "running_percentile", "dff.f0_percentile": 8.0}, ["a running 8th percentile of the 465 nm channel (60 s window)"]),
+    "dff.f0_start_s": ({"dff.f0_method": "section_mean", "dff.f0_start_s": 30.0}, ["the mean of the 465 nm channel from 30 s to the end (one constant F0)"]),
+    "dff.f0_end_s": ({"dff.f0_method": "section_mean", "dff.f0_end_s": 90.0}, ["the mean of the 465 nm channel from the start to 90 s (one constant F0)"]),
     "denoise.enabled": ({"denoise.enabled": False}, ["and was not low-pass filtered"]),
     "denoise.cutoff_hz": ({"denoise.cutoff_hz": 8.0}, ["(Butterworth, 2nd order, 8 Hz, zero-phase)"]),
     "denoise.order": ({"denoise.order": 3}, ["(Butterworth, 3rd order, 5 Hz, zero-phase)"]),
@@ -41,6 +43,11 @@ CHANGES = {
     "zscore.baseline_start_s": ({"zscore.baseline_start_s": -6.0}, ["the samples from 6 s before the event until the event"]),
     "zscore.baseline_end_s": ({"zscore.baseline_end_s": -1.0}, ["the samples from the start of the window until 1 s before the event"]),
     "zscore.statistic": ({"zscore.statistic": "median_mad"}, ["the median and the median absolute deviation (scaled by 1.4826) of that baseline"]),
+    "zscore.reference": ({"zscore.reference": "recording_region"},
+                         ["Every trial of a recording was z-scored against one baseline region of its dF/F, chosen by hand in each recording, the same for all its events",
+                          "of that region"]),
+    "zscore.region_start_s": ({"zscore.reference": "recording_region", "zscore.region_start_s": 100.0, "zscore.region_end_s": 160.0}, ["from 100 to 160 s of the recording"]),
+    "zscore.region_end_s": ({"zscore.reference": "recording_region", "zscore.region_start_s": 20.0, "zscore.region_end_s": 45.5}, ["from 20 to 45.5 s of the recording"]),
 }
 
 
@@ -93,8 +100,10 @@ class TestEachOptionIsStated(unittest.TestCase):
                 "single_exponential": "a single-exponential photobleaching baseline fitted to the 465 nm channel",
                 "linear": "a linear baseline fitted to the 465 nm channel",
                 "fitted_isosbestic": "the fitted 415 nm channel (dF/F = (465 - fitted 415) / fitted 415)",
+                "running_mean": "a moving average of the 465 nm channel (60 s window)",
                 "running_median": "a running median of the 465 nm channel (60 s window)",
-                "running_percentile": "a running 10th percentile of the 465 nm channel (60 s window)"}
+                "running_percentile": "a running 10th percentile of the 465 nm channel (60 s window)",
+                "section_mean": "the mean of the 465 nm channel over the whole recording (one constant F0)"}
         self.assertEqual(set(said), set(pipeline.OPTIONS["dff.f0_method"].choices))
         for method, phrase in said.items():
             self.assertIn(phrase, methods_text({"dff.f0_method": method}, software=False), method)

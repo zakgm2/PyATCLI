@@ -372,6 +372,7 @@ def apply_splice(source_cache, mode, start, end, regression_method="ols", progre
     report on.
     """
     splice_fn = splice_cut_out if mode == MODE_CUT_OUT else splice_keep_inside
+    history = [*source_cache.get('applied_splices', []), {"mode": mode, "start": float(start), "end": float(end)}]    # (what moved the time axis)
     source = source_cache.get('source')
     x = source_cache['x']
     markers = source_cache['markers']
@@ -405,6 +406,7 @@ def apply_splice(source_cache, mode, start, end, regression_method="ols", progre
             inlier_fraction = source_cache.get('motion_correction_inlier_fraction')
 
         spliced = dict(source_cache)
+        spliced['applied_splices'] = history
         spliced['motion_correction_inlier_fraction'] = inlier_fraction            # of the fit on what is left
         spliced['x'] = result['x']
         spliced['raw'] = raw_out
@@ -433,6 +435,7 @@ def apply_splice(source_cache, mode, start, end, regression_method="ols", progre
             return None
 
         spliced = dict(source_cache)
+        spliced['applied_splices'] = history
         spliced['x'] = result['x']
         spliced['o2hb'] = result['extra_channels']['o2hb']
         spliced['hhb'] = result['extra_channels']['hhb']
@@ -452,6 +455,7 @@ def apply_splice(source_cache, mode, start, end, regression_method="ols", progre
             return None
 
         spliced = dict(source_cache)
+        spliced['applied_splices'] = history
         spliced['x'] = result['x']
         spliced['y_columns'] = result['extra_channels']
         spliced['markers'] = result['markers']

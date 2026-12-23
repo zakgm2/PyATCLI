@@ -2,6 +2,66 @@
 
 ---
 
+## Unreleased:
+  **Averaging differently named events.** `event_peth` takes `events`: their occurrences are pooled and averaged as one event, named by `event` (an instant
+  two of them share counts once). `pool_events` and `pooled_event_name` in the library.
+  **Recording overview ratios.** `recording_overview` takes `ratios`: the table of a TDT recording also gets `Signal / Control` and `Signal / Control Fit`,
+  empty where the light is off (either trace below a tenth of its median), with each median in the summary. Without it the output is as before.
+  **A dF/F baseline from one section of the recording.** `dff.f0_method` has a new choice, `section_mean`: F0 is the mean of the 465 stream from `dff.f0_start_s`
+  to `dff.f0_end_s` (seconds on the recording's time axis; unset: the start, the end), one flat value for every sample, so it does not follow photobleaching. A
+  section with fewer than 100 samples is refused, with where the recording runs. The methods paragraph and the provenance record say which section.
+  **The z-score baseline and the smoothing can change on a recording that is open.** A recording reference may carry `"pipeline": {name: value}` for the options
+  an analysis reads when it runs (steps registered `live`, `pipeline.live_override`); the recording is not opened again, and an option it was processed with is
+  refused. `zscore_baseline_window(options, pre, post)` gives the stretch of a window the z-score baseline takes, and `check_event_baseline(start, end, pre,
+  post)` says in words why a stretch cannot be one. Additive to the engine protocol.
+  **Group analysis with a design: animals, factors and sessions.** A recording in a group can say which animal it is of, under which levels of any named
+  factors (condition, region, ...) and which session it is (`GroupSpec.subjects` entries: `factors`, `session`; `analysis/group/design.py`). A subject's
+  sessions in one combination of levels (a cell) are put together, a `session_means` table keeps them apart, and with factors every cell is analysed on its
+  own, so conditions are never pooled into one number. The tables get `cell`, factor and `session` columns, the report a section per cell, and the folder a
+  `design.csv`. A cell with one animal is described, not tested. A plain group (one recording per animal, no factors) gives the same numbers, tables and
+  files as before. Command line: `group setup --design FILE` (a CSV: folder, subject, session, a column per factor) and `--write-design FILE`; the engine's
+  `group.setup` takes `design` and `write_design` (`folders` is no longer required with a design).
+  **Comparing a factor's levels, and sessions** (`GroupSpec.compare`, `group setup --compare FACTOR`; `analysis/group/compare.py`). Within each animal, its
+  sessions in two levels: an exact permutation test and Hedges' g (4 sessions against 4: p cannot go below 2/70 = 0.029). Across animals, on each animal's
+  mean per level: a paired t-test, an exact sign-flip permutation test, a repeated-measures ANOVA (level x marker, Greenhouse-Geisser) and the trial-level
+  mixed model with the levels in the place of the markers. Wherever an animal has sessions to follow: the slope over sessions per animal and across animals,
+  and pairs of sessions. p values are corrected within an animal (or the animals together), stratum and measure; the notes say what cannot reach the
+  significance level whatever the data, and that a within-animal test cannot tell a condition from the order it was recorded in. Five new tables and CSV
+  files, report sections and a methods paragraph; `comparison_plan` says beforehand what would be tested and how small each p can get. Additive to the
+  engine protocol. Tests: 1196 (58 new: the design and the comparisons, against scipy and statsmodels where they have the same test).
+  **A design's traces, and traces as matrices** (`analysis/group/overlays.py`). Every recording's mean trace (`session_traces.csv`); with a factor compared,
+  each animal's mean trace in each level (SEM over its sessions) and the animals' together (SEM over animals) (`comparison_traces.csv`); `comparison_points`,
+  the session means as the comparisons see them; and `matrix_animals_by_time.csv` (written for every group) and `matrix_recordings_by_time.csv` (a design),
+  a row per animal or recording and marker and a column per time point (`animal_matrix`, `recording_matrix`). Two new tables in a `group.run` answer;
+  additive to the engine protocol. Tests: 1206 (10 new).
+  **Time-resolved significance: where in time a response differs** (`analysis/timewise.py`). Cluster-based permutation tests (t at every time point, clusters
+  by their mass, the largest mass over time and markers deciding each p; exact where possible) and bootstrap intervals of the mean (expanded percentile
+  intervals, with the consecutive-threshold rule). `event_peth`: `time_cluster`, `time_bootstrap` and their settings test the checked trials against zero
+  outside the z-score baseline (tables `time_tests`, `time_clusters`, `time_band`; off by default, and then nothing changes). Group analysis:
+  `GroupSpec.time_tests` (`group setup --time-cluster / --time-bootstrap / --time-option`) tests each cell's responses across animals and within an animal over
+  its sessions, and the levels of the compared factor within each animal and across animals (`time_tests.csv`, `time_clusters.csv`, `time_bands.csv`, report
+  sections, methods paragraph, and notes naming what cannot pass with that many units: with 2 animals nothing across animals, with 4 sessions against 4 p =
+  0.029 at the least). No bootstrap interval is given from fewer than 6 units (at 0.05), where it would exclude zero by chance more often than the level says.
+  The engine's `run` also takes `only`, the names of the tables to send back. Additive to the engine protocol. Tests: 1253 (47 new: the permutation test
+  against a plain loop over every arrangement with scipy's t tests, its error rate and the interval's on noise).
+  **A moving average of the whole recording as the dF/F baseline.** `dff.f0_method` has a new choice, `running_mean`: F0 is the mean of a window of
+  `dff.f0_window_s` centred on every sample (shortened at the ends; the whole recording's mean when the window is longer), worked out for every sample from
+  running sums (`processing_TDT.running_mean_baseline`; samples that are not finite are left out). The methods paragraph and the provenance record say it, and
+  it is used by every analysis, a group analysis included, like the other F0 choices.
+  **Single occurrences in `event_compare`.** `single_times={event: [times]}` compares those occurrences each on its own instead of averages (that trial's
+  trace, peak, latency, AUC and bins). Additive to the engine protocol (`ENGINE_CONTRACT.json` regenerated).
+  **A z-score baseline region of each recording.** `zscore.reference` = `recording_region` z-scores every trial of a recording against one stretch of its
+  dF/F that you trust (`zscore.region_start_s` / `region_end_s`, in seconds of the recording as recorded) instead of the stretch before each event; the
+  default, `each_event`, gives the numbers as before. The two times are per-recording options (`Option.per_recording`), saved with the recording; after a
+  splice they stay on the same samples (`spliced_time`, `recorded_time`, `cache["applied_splices"]`, `zscore_options`). Event PETH, Compare Events, the
+  Peak Finder, the clicked z-score window and group analysis use it; a recording without a region, or with one under 100 samples, flat or cut out, is
+  refused in words (`NoBaselineRegion`). A group takes each recording's region from its entry, the spec's pipeline or what is saved with it, writes it in
+  the settings and the report, and checks all of them before loading any (`recording_regions`, `with_regions`); `group.scan` says each recording's `region`.
+  New engine operation `compute.trace`: a recording's normalized signal, to pick the region on. Provenance records and the methods paragraph say which
+  was used. Additive to the engine protocol.
+
+---
+
 ## Version 2026.11.22 — PyATCLI:
   **The pipeline's choices are options, and `methods_text` writes the methods paragraph from them.** The things the TDT pipeline and the event-locked analyses decided on their own are now options in one
   registry (`pipeline.py`; `python -m PyATCLI pipeline` lists them, `pl.describe_pipeline()` and the engine's `pipeline.options` give them as data), each with a default that is what the code did before,

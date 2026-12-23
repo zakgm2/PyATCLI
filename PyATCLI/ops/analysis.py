@@ -38,7 +38,8 @@ def _write_result(ctx, result, cache, path, stem, out, output_folder, load, spli
 
 
 @operation("run", "run one analysis on a recording; writes CSV tables and a provenance record when told where", result=["kind", "recording", "parameters", "summary", "notes", "tables", "files", "directory"])
-def run(ctx, *, kind, recording, parameters=None, load=None, store_labels=None, out=None, output_folder=None, tables="shapes", stem=None):
+def run(ctx, *, kind, recording, parameters=None, load=None, store_labels=None, out=None, output_folder=None, tables="shapes", stem=None, only=None):
+    """`only`: the names of the tables to send back (a table the analysis did not make is left out); what is written to `out` is not narrowed by it."""
     out, output_folder = _where(out, output_folder)
     if kind not in kinds():
         raise ParameterError(f"unknown analysis {kind!r}; the analyses are: {', '.join(kinds())}")
@@ -58,7 +59,8 @@ def run(ctx, *, kind, recording, parameters=None, load=None, store_labels=None, 
     if out or output_folder:
         written, directory = _write_result(ctx, result, cache, path, stem, out, output_folder, load, loaded["splices"])
     return {"kind": result.kind, "recording": path, "parameters": result.parameters, "summary": result.summary, "notes": result.notes,
-            "tables": tables_wire(ctx, result.tables, tables, prefix=f"{kind}"), "files": written, "directory": directory}
+            "tables": tables_wire(ctx, {name: table for name, table in result.tables.items() if only is None or name in only}, tables, prefix=f"{kind}"),
+            "files": written, "directory": directory}
 
 
 @operation("reproduce", "run an analysis again from its provenance record and check the numbers against exports")

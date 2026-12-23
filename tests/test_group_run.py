@@ -184,7 +184,7 @@ class TestLoadForGroupAnalysis(TempDirCase):
 
     def test_what_comes_back_is_the_normalized_trace_and_its_events(self):
         out = group_run.load_group_recording(self.folder)
-        self.assertEqual(set(out), {"x", "y", "fs", "groups", "n_splices", "warnings"})
+        self.assertEqual(set(out), {"x", "y", "fs", "groups", "n_splices", "warnings", "region"})
         self.assertEqual(len(out["x"]), 20_000)
         self.assertEqual(out["y"].dtype, np.float64)
         self.assertEqual(out["fs"], 1000.0)

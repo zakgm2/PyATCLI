@@ -5,10 +5,11 @@ import shutil
 
 from .. import outputs
 from ..analyses import run_group_from_spec
-from ..analysis import group as design
+from ..analysis import group as grp
 from ..analysis.group import GroupSpec
 from ..analysis.group.run import GROUP_SETTINGS_FILENAME, read_group_settings, write_group_settings
 from ..analysis.group.scan import default_subject_names, scan_recordings
+from ..analysis.timewise import TimeTests
 from ..pipeline import PipelineOptions
 from ..sources.processing_TDT import REGRESSION_METHODS
 from . import OpError, operation
@@ -47,7 +48,7 @@ def _run(ctx, spec, out_dir, tables="shapes"):
         ctx.written(f)
     return {"name": spec.group_name, "tables": len(result.tables), "table_names": list(result.tables), "notes": list(result.notes),
             "files": files, "directory": out_dir, "table_data": tables_wire(ctx, result.tables, tables, prefix="group"),
-            "note_records": list(results.notes), "software": results.software, "spec": spec.to_dict()}
+            "note_records": list(results.notes), "software": results.software, "spec": result.parameters}
 
 
 @operation("group.run", "run a group analysis from its analysis_settings.json (or a settings dict; write_settings saves that dict, "
@@ -83,17 +84,44 @@ def group_scan(ctx, *, folders, base_path=None, store_labels=None):
 
 
 def _marker_rows(scans):
-    index = design.marker_index(scans)
-    shared = set(design.common_markers(scans))
+    index = grp.marker_index(scans)
+    shared = set(grp.common_markers(scans))
     return [{"name": name, "recordings": e["recordings"], "events": e["events"], "shared": name in shared}
             for name, e in sorted(index.items(), key=lambda kv: (-kv[1]["recordings"], kv[0]))]
 
 
-@operation("group.setup", "set up a group analysis as the wizard does: find the recordings, list their markers, check the design, write the settings")
-def group_setup(ctx, *, folders, name, markers=None, exclude=None, store_labels=None, pre=design.DEFAULT_PRE, post=design.DEFAULT_POST,
-                baseline=design.DEFAULT_BASELINE, response=design.DEFAULT_RESPONSE, signal="dff", smooth=0.5, measures=None,
+def _design_lines(design):
+    """The recordings a design lists (a CSV's path, or the lines themselves), checked, with their folders as full paths."""
+    try:
+        listed = grp.read_design(require_exists(design)) if isinstance(design, (str, os.PathLike)) else [dict(e) for e in design]
+    except (ValueError, UnicodeError) as e:
+        raise OpError(str(e), "invalid_input")
+    problems = grp.design_problems(listed)
+    if problems:
+        raise OpError(" ".join(problems), "invalid_input")
+    return [dict(e, folder=os.path.abspath(require_exists(e["folder"]))) for e in listed]
+
+
+def _time_settings(chosen):
+    """The time-resolved tests asked for ({setting: value}, analysis/timewise.TimeTests), as the settings file keeps them: {} for none."""
+    if not chosen:
+        return {}
+    try:
+        settings = TimeTests.from_dict(chosen)
+        wrong = settings.problems()
+    except (TypeError, ValueError) as e:
+        raise OpError(f"time tests: {e}", "bad_parameter")
+    if wrong:
+        raise OpError(" ".join(wrong), "bad_parameter")
+    return settings.to_dict() if settings.on else {}
+
+
+@operation("group.setup", "set up a group analysis as the wizard does: find the recordings (or take them from a design: subjects, factors, sessions), "
+                          "list their markers, check the design, write the settings")
+def group_setup(ctx, *, name, folders=None, design=None, write_design=None, markers=None, exclude=None, store_labels=None, pre=grp.DEFAULT_PRE,
+                post=grp.DEFAULT_POST, baseline=grp.DEFAULT_BASELINE, response=grp.DEFAULT_RESPONSE, signal="dff", smooth=0.5, measures=None,
                 peak_direction="absolute", decay_fraction=0.5, correction="holm", alpha=0.05, regression="ols", pipeline=None, out=None,
-                output_folder=None, run=False):
+                output_folder=None, run=False, compare=None, time_tests=None):
     out, output_folder = _where(out, output_folder)
     if regression not in REGRESSION_METHODS:
         raise OpError(f"regression must be one of {', '.join(REGRESSION_METHODS)}, not {regression!r}", "bad_parameter")
@@ -101,13 +129,25 @@ def group_setup(ctx, *, folders, name, markers=None, exclude=None, store_labels=
         options = PipelineOptions.from_dict(pipeline).changed() if pipeline else {}          # (every recording is processed with these, on top of what it has saved)
     except ValueError as e:
         raise OpError(str(e), "bad_parameter")
-    found = []
-    for path in folders:
-        found += [os.path.abspath(f) for f in recordings_under(path)]
-    found = sorted(dict.fromkeys(found))
+    time_tests = _time_settings(time_tests)
+    if bool(folders) == (design is not None):
+        raise OpError("name the recordings: folders to search, or a design (--design FILE), not both", "invalid_input")
+    listed = _design_lines(design) if design is not None else None
+    if listed is not None:
+        found = [e["folder"] for e in listed]
+    else:
+        found = []
+        for path in folders:
+            found += [os.path.abspath(f) for f in recordings_under(path)]
+        found = sorted(dict.fromkeys(found))
     store_labels = dict(store_labels or {})
     scanned = group_scan(ctx, folders=found, store_labels=store_labels)
     scans, base = scanned["scans"], scanned["base"]
+    if listed is not None:                                               # the animals, factors and sessions are the design's, not the folder names
+        lines = {e["folder"]: e for e in listed}
+        for sc in scans:
+            line = lines[sc["folder"]]
+            sc.update(subject=line["subject"], factors=dict(line.get("factors") or {}), session=line.get("session"))
     skipped = [{"subject": sc["subject"], "error": sc["error"]} for sc in scans if sc["error"]]
     for s in skipped:
         ctx.warn(f"{s['subject']} skipped: {s['error']}")
@@ -119,8 +159,21 @@ def group_setup(ctx, *, folders, name, markers=None, exclude=None, store_labels=
     if not chosen:
         raise OpError("none of the recordings could be read", "invalid_input")
 
+    entries = [{"subject": sc["subject"], "folder": sc["folder"], **({"factors": sc["factors"]} if sc.get("factors") else {}),
+                **({"session": sc["session"]} if sc.get("session") else {})} for sc in chosen]
+    if grp.is_designed(entries):                                         # (a recording without a session number gets one, in the order recorded)
+        entries = grp.assign_sessions(entries, {sc["folder"]: sc["start_time"] for sc in chosen})
+        for sc, entry in zip(chosen, entries):
+            sc.update(factors=entry["factors"], session=entry["session"])
+    else:
+        entries = [{"subject": e["subject"], "folder": e["folder"]} for e in entries]
+
     rows = _marker_rows(chosen)
-    base_result = {"base": base, "recordings": [sc["subject"] for sc in chosen], "skipped": skipped, "markers": rows}
+    base_result = {"base": base, "recordings": grp.recording_labels(entries), "skipped": skipped, "markers": rows}
+    if write_design:                                                     # the recordings as a CSV, to fill in (or keep) and give back as the design
+        grp.write_design(write_design, entries if listed is not None else grp.assign_sessions(entries, {sc["folder"]: sc["start_time"] for sc in chosen}))
+        ctx.written(write_design)
+        base_result["design_file"] = os.path.abspath(write_design)
     if not markers:
         return {**base_result, "stage": "markers", "settings": None, "directory": None, "design_warnings": [], "ran": False}
     if not (out or output_folder):                                       # only listing the markers needs no place to write
@@ -130,19 +183,25 @@ def group_setup(ctx, *, folders, name, markers=None, exclude=None, store_labels=
     if missing:
         raise OpError(f"no recording has the marker {', '.join(map(repr, missing))}; the markers are: " + ", ".join(sorted(have)), "invalid_input")
 
-    spec = GroupSpec(group_name=name, subjects=[{"subject": sc["subject"], "folder": sc["folder"]} for sc in chosen], markers=list(markers),
+    spec = GroupSpec(group_name=name, subjects=entries, markers=list(markers),
                      store_labels=store_labels, pre=pre, post=post, baseline=tuple(baseline), response=tuple(response), signal=signal,
-                     smooth_seconds=smooth, metrics=list(measures or design.METRICS), peak_direction=peak_direction,
-                     decay_fraction=decay_fraction, correction=correction, alpha=alpha, regression_method=regression, pipeline=options)
+                     smooth_seconds=smooth, metrics=list(measures or grp.METRICS), peak_direction=peak_direction,
+                     decay_fraction=decay_fraction, correction=correction, alpha=alpha, regression_method=regression, pipeline=options, compare=compare,
+                     time_tests=time_tests)
     problems = spec.problems()
     if problems:
         raise OpError(" ".join(problems), "invalid_input")
-    warnings = design.design_summary(chosen, spec.markers, spec.pre, spec.post)["warnings"]
+    summary = grp.design_summary(chosen, spec.markers, spec.pre, spec.post)
+    warnings = summary["warnings"]
     out_dir = _group_dir(out, output_folder, name)
     path = write_group_settings(out_dir, spec, scans, app=ctx.app)
     ctx.written(path)
     result = {**base_result, "stage": "settings", "settings": path, "directory": out_dir, "design_warnings": warnings, "ran": False,
-              "subjects": len(spec.subjects), "marker_names": list(spec.markers)}
+              "subjects": len(spec.subjects), "animals": summary["n_subjects"], "marker_names": list(spec.markers),
+              "cells": [{"cell": cell, "subjects": info["subjects"], "recordings": info["recordings"]} for cell, info in summary["design_cells"].items()
+                        if cell]}
+    if compare:                                                          # what comparing the factor will test, and the smallest p each test could give
+        result.update(compare=compare, comparison=grp.comparison_plan(spec.subjects, compare))
     if run:
         result["run"] = _run(ctx, spec, out_dir)
         result["ran"] = True

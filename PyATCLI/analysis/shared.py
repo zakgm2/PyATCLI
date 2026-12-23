@@ -19,7 +19,7 @@ SMOOTH_WINDOW_SEC = 0.5
 pipeline.register_step("smoothing", "Smoothing", 40, [
     pipeline.Option("smoothing", "window_s", "float", SMOOTH_WINDOW_SEC, "Smoothing window", "The width of the moving average every event-locked analysis "
                     "smooths the dF/F with before it z-scores it (0: none).", minimum=0.0, maximum=60.0, unit="s"),
-])
+], live=True)
 
 
 def estimate_sample_rate(time_array):

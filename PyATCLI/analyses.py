@@ -35,7 +35,7 @@ Not recording data: `parameters` and `summary` hold what was asked and a few num
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pandas as pd
@@ -43,16 +43,17 @@ import pandas as pd
 from .analysis import (
     compute_auc_from_trace, compute_auc_matrix, compute_auc_window, compute_event_zscore_peth, compute_fft_slice,
     bin_ranges, compute_group_stats, compute_marker_intervals, compute_peri_event_from_trace, compute_peri_event_matrix,
+    event_time_tests,
     DEFAULT_SHUFFLES, DEFAULT_START_BUFFER_S, find_fft_peaks, find_peak_near_events, find_significant_peaks, fit_model_to_segment,
     get_zscore_slice, holm_adjust, mean_channels, peak_scan_summary, shuffle_null_near_events,
 )
-from .analysis.group import GroupSpec
+from .analysis.group import GroupSpec, assign_sessions, is_designed
 from .analysis.shared import smooth_for
-from .pipeline import options_of
-from .analysis.zscore_peth import _baseline_mean_std
+from .analysis.timewise import CLUSTER_P, PERMUTATIONS, RESAMPLES, TimeTests
+from .analysis.zscore_peth import _baseline_mean_std, zscore_options
 from .analysis.group.report import trace_frame
 from .analysis.group.run import GROUP_SETTINGS_FILENAME, run_group_analysis
-from .markers import group_markers_by_name
+from .markers import group_markers_by_name, pool_events
 from .models import CURVE_FIT_MODELS
 from .numeric import as_float64
 from .progress import Plan
@@ -133,6 +134,9 @@ TABLES = {
         "auc": ["Trial", "Trial Event Time (s)", "Total AUC", "Positive AUC", "Negative AUC", "Checked"],
         "peak": ["Trial", "Trial Event Time (s)", "Peak Amplitude", "Time-to-Peak (s)", "Checked"],
         "bins": ["Trial", "Trial Event Time (s)", "Checked"],                       # (and a "Bin a-bs Mean" column per time bin)
+        "time_tests": ["procedure", "unit_kind", "n", "n_arrangements", "p_smallest", "n_periods", "periods"],   # (these three with time_cluster / time_bootstrap)
+        "time_clusters": ["start_s", "end_s", "sign", "mass", "p", "significant"],
+        "time_band": ["time_from_event_s", "mean", "lower", "upper", "excludes_zero", "sustained"],
     },
     "event_compare": {
         "traces": ["Event", "time_from_event_s", "mean", "sem", "n"],
@@ -351,7 +355,7 @@ def _zscore_window(ctx, p):
     x = cache["x"]
     rows, peaks, notes = [], [], []
     for label, y in signal_channels(cache, p["signal"]):
-        slice_x, z = get_zscore_slice(x, smooth_for(cache, y), center, pre=p["pre_s"], post=p["post_s"], options=options_of(cache))
+        slice_x, z = get_zscore_slice(x, smooth_for(cache, y), center, pre=p["pre_s"], post=p["post_s"], options=zscore_options(cache))
         if z is None or len(z) == 0:
             notes.append(f"{label}: no samples in this window")
             continue
@@ -469,22 +473,46 @@ def _event_times(ctx, event, given):
 
 
 @analysis("event_peth", "align every occurrence of one event: trials, mean/SEM, AUC, peak and time bins per trial and for the group",
-          [Param("event", "str", required=True, doc="the event's name as listed (e.g. L1P¹, or a note's text)"),
+          [Param("event", "str", required=True, doc="the event's name as listed (e.g. L1P¹, or a note's text); with `events`, what the average of them is called"),
            Param("pre_s", "float", DEFAULT_WINDOW_S, doc="seconds before each event"),
            Param("post_s", "float", DEFAULT_WINDOW_S, doc="seconds after each event"),
            Param("bin_s", "float", 1.0, doc="width of the post-event mean-time bins"),
            Param("selected_trials", "ints", None, doc="1-based trial numbers to include in the group statistics (default: all)"),
-           Param("event_times", "floats", None, doc="use these event times instead of looking the event up (what a record stores)")])
+           Param("event_times", "floats", None, doc="use these event times instead of looking the event up (what a record stores)"),
+           Param("time_cluster", "bool", False, doc="test where the mean response of the checked trials differs from zero, at the times outside the z-score "
+                                                    "baseline, by cluster-based permutation (the `time_clusters` table)"),
+           Param("time_bootstrap", "bool", False, doc="a bootstrap interval of the mean response of the checked trials, and the periods it stays off zero "
+                                                      "(the `time_band` table)"),
+           Param("time_alpha", "float", 0.05, doc="the level of those: clusters with p below it count, and the interval is a 1 - time_alpha one"),
+           Param("time_cluster_p", "float", CLUSTER_P, doc="the point-wise two-sided p a time point has to pass to join a cluster"),
+           Param("time_permutations", "int", PERMUTATIONS, doc="every arrangement of the trials' signs is tried where there are no more than this, "
+                                                               "else this many random ones"),
+           Param("time_resamples", "int", RESAMPLES, doc="bootstrap resamples"),
+           Param("time_consecutive_s", "float", None, doc="how long the interval has to stay off zero (default: the longer of the smoothing window and "
+                                                          "one period of the low-pass cutoff)"),
+           Param("time_seed", "int", 0, doc="the seed of the random arrangements and resamples"),
+           Param("events", "strs", None, doc="average these events together as one, under the name `event`: their occurrences are pooled (an instant that two "
+                                             "share is one occurrence)")])
 def _event_peth(ctx, p):
     cache = ctx.cache
     pre, post, bin_s = p["pre_s"], p["post_s"], max(0.01, p["bin_s"])
     if pre <= 0 or post <= 0:
         raise ParameterError("pre_s and post_s must be positive")
-    times = _event_times(ctx, p["event"], p["event_times"])
+    time_tests, time_alpha = _time_settings(p)
+    if p["events"] is not None and not p["event_times"]:           # (a record has the times: they are what is replayed)
+        groups = group_markers_by_name(cache, ctx.store_labels)
+        unknown = [n for n in p["events"] if n not in groups]
+        if unknown or not p["events"]:
+            shown = ", ".join(sorted(groups)[:20]) + (" ..." if len(groups) > 20 else "")
+            raise ParameterError((f"events: no event named {unknown[0]!r} in this recording" if unknown else "events: name at least one event")
+                                 + f"; it has: {shown or 'none'}")
+        times = list(pool_events(groups, p["events"]))
+    else:
+        times = _event_times(ctx, p["event"], p["event_times"])
     ctx.resolved["event_times"] = [float(t) for t in times]
     _, _, y = normalized_signal(cache)
     clean = smooth_for(cache, y)
-    res = compute_event_zscore_peth(cache["x"], clean, times, pre, post, progress=ctx.progress, options=options_of(cache))
+    res = compute_event_zscore_peth(cache["x"], clean, times, pre, post, progress=ctx.progress, options=zscore_options(cache))
     matrix, axis, trial_times = res["trial_matrix"], res["time_axis"], res["trial_event_times"]
     n_total = matrix.shape[0]
     if n_total == 0:
@@ -531,38 +559,83 @@ def _event_peth(ctx, p):
                "group_peak": g_peri["peak_amplitude"], "group_latency_s": g_peri["latency"], "group_auc": g_auc["total_auc"]}
     notes = [f"{len(times) - n_total} of {len(times)} occurrences were too close to the recording's edges and were skipped"] \
         if n_total < len(times) else []
+    if time_tests.on:
+        _event_time_tests(ctx, cache, axis, sub, pre, time_tests, time_alpha, tables, summary, notes)
     return tables, summary, notes
 
 
-@analysis("event_compare", "overlay the average Z-score of several events: each one's mean/SEM trace, and its peak, latency, AUC and time bins side by side",
+def _time_settings(p):
+    """(TimeTests, alpha) of the time-resolved tests an analysis's parameters ask for."""
+    settings = TimeTests(cluster=bool(p["time_cluster"]), bootstrap=bool(p["time_bootstrap"]), cluster_p=p["time_cluster_p"],
+                         permutations=p["time_permutations"], resamples=p["time_resamples"], consecutive_s=p["time_consecutive_s"], seed=p["time_seed"])
+    if settings.on:
+        wrong = settings.problems()
+        if not 0 < p["time_alpha"] < 1:
+            wrong.append("time_alpha must be between 0 and 1.")
+        if wrong:
+            raise ParameterError(" ".join(wrong))
+    return settings, p["time_alpha"]
+
+
+def _event_time_tests(ctx, cache, axis, trials, pre, settings, alpha, tables, summary, notes):
+    """Event PETH's time-resolved tests (event_time_tests): adds the tables time_tests, time_clusters and time_band, what was found, and the sentence for a
+    methods section (summary["time_methods"])."""
+    done = event_time_tests(axis, trials, pre, settings, alpha, zscore_options(cache))
+    tables.update(done["tables"])
+    summary.update(done["summary"])
+    notes.extend(done["notes"])
+    if done["consecutive_s"] is not None:
+        ctx.resolved["time_consecutive_s"] = done["consecutive_s"]
+
+
+def _single_occurrences(single_times):
+    """[(name, [time])] for every occurrence asked for, named "<event> @ <time> s" (with a third decimal where two of an event would share a name)."""
+    out = []
+    for event, times in single_times.items():
+        times = sorted(float(t) for t in times)
+        decimals = 2 if len({f"{t:.2f}" for t in times}) == len(times) else 3
+        out += [(f"{event} @ {t:.{decimals}f} s", [t]) for t in times]
+    return out
+
+
+@analysis("event_compare", "overlay the average Z-score of several events (or single occurrences): each one's trace, peak, latency, AUC and time bins side by side",
           [Param("events", "strs", None, doc="the events' names as listed (default: every event in the recording)"),
            Param("event_groups", "groups", None, doc="use these {event name: times} instead of looking the events up (what a record stores)"),
+           Param("single_times", "groups", None, doc="compare single occurrences instead of averages: {event name: [event times]}, each occurrence its own "
+                                                     "series (`events` and `event_groups` are then not used)"),
            _PRE, _POST,
            Param("bin_s", "float", 1.0, doc="width of the post-event mean-time bins")])
 def _event_compare(ctx, p):
     """Each event as event_peth does it (every occurrence z-scored against its own baseline, all usable trials averaged), so an event's
-    numbers here are its `GROUP` row there with every trial checked; the events are only put side by side."""
+    numbers here are its `GROUP` row there with every trial checked; the events are only put side by side. With `single_times` each series is one
+    occurrence on its own (that trial's own trace, peak, latency and AUC), named "<event> @ <time> s"."""
     cache = ctx.cache
     pre, post, bin_s = p["pre_s"], p["post_s"], max(0.01, p["bin_s"])
     if pre <= 0 or post <= 0:
         raise ParameterError("pre_s and post_s must be positive")
-    groups = p["event_groups"] if p["event_groups"] is not None else group_markers_by_name(cache, ctx.store_labels)
-    names = list(dict.fromkeys(p["events"])) if p["events"] is not None else sorted(groups)
-    if not names:
-        raise ParameterError("events: there are no events to compare")
-    unknown = [n for n in names if n not in groups]
-    if unknown:
-        shown = ", ".join(sorted(groups)[:20]) + (" ..." if len(groups) > 20 else "")
-        raise ParameterError(f"events: no event named {unknown[0]!r} in this recording; it has: {shown or 'none'}")
-    ctx.resolved["events"] = names
-    ctx.resolved["event_groups"] = {n: [float(t) for t in groups[n]] for n in names}
+    if p["single_times"] is not None:
+        series = _single_occurrences(p["single_times"])
+        if not series:
+            raise ParameterError("single_times: there are no occurrences to compare")
+        ctx.resolved["single_times"] = {n: sorted(float(t) for t in v) for n, v in p["single_times"].items()}
+    else:
+        groups = p["event_groups"] if p["event_groups"] is not None else group_markers_by_name(cache, ctx.store_labels)
+        names = list(dict.fromkeys(p["events"])) if p["events"] is not None else sorted(groups)
+        if not names:
+            raise ParameterError("events: there are no events to compare")
+        unknown = [n for n in names if n not in groups]
+        if unknown:
+            shown = ", ".join(sorted(groups)[:20]) + (" ..." if len(groups) > 20 else "")
+            raise ParameterError(f"events: no event named {unknown[0]!r} in this recording; it has: {shown or 'none'}")
+        ctx.resolved["events"] = names
+        ctx.resolved["event_groups"] = {n: [float(t) for t in groups[n]] for n in names}
+        series = [(n, sorted(float(t) for t in groups[n])) for n in names]
     _, _, y = normalized_signal(cache)
     clean = smooth_for(cache, y)
-    plan = Plan(ctx.progress, [(n, 1) for n in names])
+    plan = Plan(ctx.progress, [(n, 1) for n, _ in series])
     trace_rows, summary_rows, notes, edges = [], [], [], None
-    for name in names:
-        times = sorted(float(t) for t in groups[name])
-        res = compute_event_zscore_peth(cache["x"], clean, times, pre, post, progress=plan.sub(name), options=options_of(cache))
+    for name, times in series:
+        res = compute_event_zscore_peth(cache["x"], clean, times, pre, post, progress=plan.sub(name), options=zscore_options(cache))
         matrix, axis = res["trial_matrix"], res["time_axis"]
         n = matrix.shape[0]
         if n == 0:
@@ -622,11 +695,11 @@ def _peak_finder(ctx, p):
 
     def search(times, label, progress_search=None, progress_null=None):
         results = find_peak_near_events(x, clean, times, p["pre_s"], p["post_s"], z_threshold=thr, include_troughs=tr, progress=progress_search,
-                                        options=options_of(cache))
+                                        options=zscore_options(cache))
         null = None
         if shuffles:
             null = shuffle_null_near_events(x, clean, times, p["pre_s"], p["post_s"], z_threshold=thr, include_troughs=tr,
-                                            n_shuffles=shuffles, seed=seed, progress=progress_null, options=options_of(cache))
+                                            n_shuffles=shuffles, seed=seed, progress=progress_null, options=zscore_options(cache))
             if not null["available"]:
                 notes.append(f"{label}: no chance level could be measured, {null['reason']}")
         return results, null
@@ -757,6 +830,28 @@ def _extreme_rows(arrays, max_points):
     return np.array(sorted(rows), dtype=np.int64)
 
 
+OVERVIEW_RATIOS = (("Signal", "Control"), ("Signal", "Control Fit"))      # what `recording_overview` divides, when asked for ratios
+RATIO_FLOOR = 0.1                    # no ratio where either trace is under this part of its median level: the light is off, and a ratio of two near-zeros says nothing
+
+
+def _overview_ratios(arrays, x):
+    """{"A / B": values} for every pair of OVERVIEW_RATIOS that `arrays` has both of, NaN where either trace is below RATIO_FLOOR of its median
+    level (or B is 0), and one note saying how long that was for each (none if it was never)."""
+    ratios, blank = {}, []
+    for top, bottom in OVERVIEW_RATIOS:
+        if top not in arrays or bottom not in arrays:
+            continue
+        a, b = arrays[top], arrays[bottom]
+        lit = (b != 0) & (np.abs(a) >= RATIO_FLOOR * np.median(np.abs(a))) & (np.abs(b) >= RATIO_FLOOR * np.median(np.abs(b)))
+        name = f"{top} / {bottom}"
+        ratios[name] = np.divide(a, b, out=np.full(len(a), np.nan), where=lit)
+        off = int(len(a) - np.count_nonzero(lit))
+        if off:
+            blank.append(f"{name} for {off * float(x[-1] - x[0]) / max(len(x) - 1, 1):.1f} s")
+    notes = [f"Ratios are left empty where a trace is below {RATIO_FLOOR:.0%} of its median level (the light is off): {', '.join(blank)}"] if blank else []
+    return ratios, notes
+
+
 @analysis("recording_overview", "the whole recording's traces one above another (control, signal, control fit, dF/F) with the Z-score of the dF/F over the whole recording",
           [_SIGNAL,
            Param("method", "choice", "standard", choices=("standard", "robust"),
@@ -766,7 +861,9 @@ def _extreme_rows(arrays, max_points):
                                              "highest sample of every trace in each is kept, so every peak and dip stays (for drawing; the Z-score is taken over every sample)"),
            Param("panels", "strs", None, doc="which panels to keep, in the order to keep them (default: all, in the order of the recording): for a TDT recording "
                                              "Control, Signal, Control Fit, Z-Score, ΔF/F; for any other, each channel and Z-Score (<channel>). The Z-score is "
-                                             "taken whichever are kept")])
+                                             "taken whichever are kept"),
+           Param("ratios", "bool", False, doc="also the columns Signal / Control and Signal / Control Fit (those whose two panels are kept) of a TDT recording, "
+                                              "empty where either trace is below a tenth of its median level (the light is off)")])
 def _recording_overview(ctx, p):
     """A TDT recording gives Control (the isosbestic stream), Signal (the main driver), Control Fit (the control as fitted to the signal, what motion
     correction subtracts), Z-Score (of `signal`, the dF/F unless asked otherwise) and ΔF/F; any other recording gives each of its channels (what the
@@ -817,12 +914,18 @@ def _recording_overview(ctx, p):
         ordered = {n: ordered[n] for n in names}
     x = as_float64(cache["x"])
     arrays = {k: as_float64(v) for k, v in ordered.items()}
-    keep = _extreme_rows(list(arrays.values()), p["max_points"])
-    table = pd.DataFrame({"time_s": x[keep], **{k: v[keep] for k, v in arrays.items()}})
-    notes = [f"{name}: the trace is flat, so its Z-score is 0" for name, _mu, sd in stats if sd == 0]
+    ratios, ratio_notes = _overview_ratios(arrays, x) if p["ratios"] and signals else ({}, [])
+    thinned = list(arrays.values())
+    for r in ratios.values():                                         # (its lowest and highest of each stretch, and a row where it is empty)
+        thinned += [np.where(np.isnan(r), np.inf, r), np.where(np.isnan(r), -np.inf, r)]
+    keep = _extreme_rows(thinned, p["max_points"])
+    table = pd.DataFrame({"time_s": x[keep], **{k: v[keep] for k, v in arrays.items()}, **{k: v[keep] for k, v in ratios.items()}})
+    notes = [f"{name}: the trace is flat, so its Z-score is 0" for name, _mu, sd in stats if sd == 0] + ratio_notes
     name0, mu0, sd0 = stats[0]
     summary = {"n_samples": int(len(x)), "n_rows": int(len(table)), "duration_s": float(x[-1] - x[0]) if len(x) else 0.0,
                "zscore_mean": mu0, "zscore_sd": sd0, "panels": list(ordered), "available_panels": available}
+    if ratios:                                                        # (over every sample that has a value, not the rows kept)
+        summary["ratio_medians"] = {name: float(np.nanmedian(r)) for name, r in ratios.items() if np.isfinite(r).any()}
     return {"overview": table}, summary, notes
 
 
@@ -833,6 +936,8 @@ def run_group_from_spec(spec, out_dir=None, progress=None):
     problems = spec.problems()
     if problems:
         raise ParameterError("The group settings are not usable: " + " ".join(problems))
+    if is_designed(spec.subjects):                                  # (number the sessions here, so that what is returned says which was which)
+        spec = replace(spec, subjects=assign_sessions(spec.subjects))
     results = run_group_analysis(spec, out_dir=out_dir, progress=progress)
     tables = {k: v for k, v in results.frames().items() if len(v)}
     traces = trace_frame(results) if isinstance(getattr(results, "traces", None), dict) else None

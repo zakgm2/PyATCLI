@@ -32,6 +32,94 @@ class SetupCase(TempDirCase):
         return spec, doc
 
 
+class TestADesign(SetupCase):
+    def design(self, text):
+        path = os.path.join(self.tmp, "design.csv")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        return path
+
+    def two_conditions(self):
+        extra = make_tdt_folder(os.path.join(self.cohort, "sub"), "Rat4-250101-101014")
+        names = [os.path.relpath(f, self.tmp) for f in [*self.rec, extra]]
+        rows = [(names[0], "Rat1", "sucrose"), (names[1], "Rat2", "sucrose"), (names[2], "Rat1", "extinction"), (names[3], "Rat2", "extinction")]
+        return self.design("folder,subject,condition\n" + "".join(f"{a},{b},{c}\n" for a, b, c in rows))
+
+    def test_the_settings_carry_the_animals_factors_and_sessions(self):
+        status, out, err = run_cli("group", "setup", "--design", self.two_conditions(), "--name", "Sucrose", "--marker", "L1P¹",
+                                   "--output-folder", self.root)
+        self.assertEqual((status, err), (0, ""), err)
+        self.assertIn("cell sucrose: 2 subjects (Rat1, Rat2), 2 recordings", out)
+        spec, doc = self.settings(os.path.join(self.root, "Group Analysis", "Sucrose"))
+        self.assertEqual([(s["subject"], s["factors"]["condition"], s["session"]) for s in spec.subjects],
+                         [("Rat1", "sucrose", 1), ("Rat2", "sucrose", 1), ("Rat1", "extinction", 1), ("Rat2", "extinction", 1)])
+        self.assertEqual(doc["recordings"][0]["factors"], {"condition": "sucrose"})
+        self.assertEqual(spec.problems(), [])
+
+    def test_a_factor_to_compare_is_said_and_saved(self):
+        status, out, err = run_cli("group", "setup", "--design", self.two_conditions(), "--name", "Sucrose", "--marker", "L1P¹", "--compare", "condition",
+                                   "--output-folder", self.root)
+        self.assertEqual((status, err), (0, ""), err)
+        self.assertIn("compares condition within Rat1: 1 sucrose and 1 extinction sessions (smallest possible p 1)", out)
+        spec, _doc = self.settings(os.path.join(self.root, "Group Analysis", "Sucrose"))
+        self.assertEqual(spec.compare, "condition")
+        status, _, err = run_cli("group", "setup", "--design", self.two_conditions(), "--name", "x", "--marker", "L1P¹", "--compare", "dose",
+                                 "--output-folder", self.root)
+        self.assertEqual(status, 1)
+        self.assertIn("not one of the design's factors", err)
+
+    def test_writing_the_design_to_fill_in(self):
+        path = os.path.join(self.tmp, "found.csv")
+        status, out, err = self.setup("--write-design", path)
+        self.assertEqual(status, 0, err)
+        self.assertIn("design written", out)
+        listed = pl.read_design(path)
+        self.assertEqual([(e["subject"], e["session"]) for e in listed], [(os.path.basename(f), 1) for f in self.rec])
+
+    def test_folders_and_a_design_together_are_refused(self):
+        status, _, err = self.setup("--design", self.two_conditions(), "--marker", "L1P¹", "--output-folder", self.root)
+        self.assertEqual(status, 1)
+        self.assertIn("not both", err)
+        status, _, err = run_cli("group", "setup", "--name", "x")
+        self.assertIn("name the recordings", err)
+
+    def test_a_design_that_cannot_be_used_says_why(self):
+        twice = "".join(f"{os.path.relpath(f, self.tmp)},Rat1\n" for f in self.rec[:2])
+        status, _, err = run_cli("group", "setup", "--design", self.design("folder,subject\n" + twice), "--name", "x")
+        self.assertEqual(status, 1)
+        self.assertIn("Subject names must be unique", err)
+        status, _, err = run_cli("group", "setup", "--design", self.design("folder,subject\nnowhere,Rat1\n"), "--name", "x")
+        self.assertIn("does not exist", err)
+
+
+class TestTimeResolvedTests(SetupCase):
+    def asked(self, *argv):
+        status, _, err = self.setup("--marker", "L1P¹", "--out", os.path.join(self.tmp, "G"), "-q", *argv)
+        return status, err
+
+    def test_the_tests_asked_for_go_into_the_settings(self):
+        status, err = self.asked("--time-cluster", "--time-bootstrap", "--time-option", "consecutive_s=0.4", "--time-option", "permutations=2000")
+        self.assertEqual((status, err), (0, ""), err)
+        spec, doc = self.settings(os.path.join(self.tmp, "G"))
+        self.assertEqual(spec.time_tests, {"cluster": True, "bootstrap": True, "consecutive_s": 0.4, "permutations": 2000})
+        self.assertEqual(doc["spec"]["time_tests"], spec.time_tests)
+
+    def test_none_asked_for_and_nothing_is_written_about_them(self):
+        status, err = self.asked()
+        self.assertEqual((status, err), (0, ""), err)
+        self.assertNotIn("time_tests", self.settings(os.path.join(self.tmp, "G"))[1]["spec"])
+
+    def test_what_cannot_be_used_says_why(self):
+        for argv, why in (((["--time-option", "seed=1"]), "ask for one with --time-cluster"),
+                          (["--time-cluster", "--time-option", "level=3"], "no setting named 'level'"),
+                          (["--time-cluster", "--time-option", "permutations=many"], "is not a number"),
+                          (["--time-cluster", "--time-option", "permutations=3"], "at least 100")):
+            status, err = self.asked(*argv)
+            self.assertNotEqual(status, 0, argv)
+            self.assertIn(why, err)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "G")))
+
+
 class TestListingTheMarkers(SetupCase):
     def test_without_a_marker_it_lists_what_the_recordings_have_and_writes_nothing(self):
         status, out, err = self.setup("--output-folder", self.root)

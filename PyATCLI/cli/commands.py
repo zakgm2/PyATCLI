@@ -296,24 +296,56 @@ def cmd_group_run(args, out):
     return EXIT_OK
 
 
+_TIME_OPTIONS = {"cluster_p": float, "permutations": int, "resamples": int, "consecutive_s": float, "seed": int}
+
+
+def _time_tests(args):
+    """--time-cluster, --time-bootstrap and --time-option NAME=VALUE as the settings group.setup takes (None: no time-resolved tests)."""
+    chosen = {name: True for name, asked in (("cluster", args.time_cluster), ("bootstrap", args.time_bootstrap)) if asked}
+    if args.time_option and not chosen:
+        raise ParameterError("--time-option sets a time-resolved test: ask for one with --time-cluster or --time-bootstrap")
+    for text in args.time_option or []:
+        name, value = name_pair(text)
+        if name not in _TIME_OPTIONS:
+            raise ParameterError(f"--time-option: no setting named {name!r}; there are: {', '.join(_TIME_OPTIONS)}")
+        try:
+            chosen[name] = _TIME_OPTIONS[name](value)
+        except ValueError:
+            raise ParameterError(f"--time-option {name}: {value!r} is not a number it can take") from None
+    return chosen or None
+
+
 def cmd_group_setup(args, out):
     result = call(args, out, "group.setup", {
-        "folders": args.folders, "name": args.name, "markers": args.marker, "exclude": args.exclude,
+        "folders": args.folders or None, "design": args.design, "write_design": args.write_design,
+        "name": args.name, "markers": args.marker, "exclude": args.exclude,
         "store_labels": dict(name_pair(t) for t in args.store_label), "pre": args.pre, "post": args.post, "baseline": list(args.baseline),
         "response": list(args.response), "signal": args.signal, "smooth": args.smooth, "measures": args.measure,
         "peak_direction": args.peak_direction, "decay_fraction": args.decay_fraction, "correction": args.correction, "alpha": args.alpha,
         "regression": args.regression, "pipeline": pipeline.parse_assignments(args.pipeline) or None, "out": args.out, "output_folder": args.output_folder,
-        "run": args.run})
+        "run": args.run, "compare": args.compare, "time_tests": _time_tests(args)})
+    if result.get("design_file"):
+        out.say(f"design written: {result['design_file']} (add a column per factor, then give it back with --design)")
     if result["stage"] == "markers":
         out.say(f"{len(result['recordings'])} recordings under {result['base']}; the markers they have:")
         n = len(result["recordings"])
         out.table(["marker (* = in every one)", "recordings", "events"],
                   [[("* " if m["shared"] else "  ") + m["name"], f"{m['recordings']} of {n}", m["events"]] for m in result["markers"]])
         out.result("group.setup", result)
+        if result.get("design_file"):
+            return EXIT_OK
         out.error("say which markers to compare with --marker NAME (repeat it for each)")
         return EXIT_USAGE
     for w in result["design_warnings"]:
         out.say(f"{w['level']}: {w['text']}")
+    for c in result["cells"]:
+        out.say(f"cell {c['cell']}: {len(c['subjects'])} subjects ({', '.join(c['subjects'])}), {c['recordings']} recordings")
+    for r in result.get("comparison", {}).get("within", []):
+        where = "" if r["stratum"] == "(all)" else f" ({r['stratum']})"
+        out.say(f"compares {result['compare']} within {r['subject']}{where}: {r['n_a']} {r['level_a']} and {r['n_b']} {r['level_b']} sessions "
+                f"(smallest possible p {r['p_smallest']:.3g})")
+    for text in result.get("comparison", {}).get("missing", []):
+        out.say(f"warning: {text}")
     out.say(f"settings for {result['subjects']} recordings and {len(result['marker_names'])} markers saved: {result['settings']}")
     if result["ran"]:
         for n in result["run"]["notes"]:

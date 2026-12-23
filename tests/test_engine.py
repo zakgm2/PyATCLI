@@ -210,6 +210,15 @@ class TestAnalysesOnAnOpenRecording(SessionCase):
         self.assertEqual(by_id["tables"], by_path["tables"])
         self.assertEqual(by_id["files"], [])                                          # nothing written unless asked
 
+    def test_only_the_tables_asked_for_come_back(self):
+        wired = self.open()
+        everything = self.call("run", {"kind": "zscore_window", "recording": {"id": wired["id"]}, "parameters": self.PARAMS, "tables": "inline"})
+        self.assertGreater(len(everything["tables"]), 1)
+        asked = self.call("run", {"kind": "zscore_window", "recording": {"id": wired["id"]}, "parameters": self.PARAMS, "tables": "inline",
+                                  "only": ["window", "no_such_table"]})
+        self.assertEqual(asked["tables"], {"window": everything["tables"]["window"]})
+        self.assertEqual(asked["summary"], everything["summary"])
+
     def test_an_analysis_that_reports_nothing_of_its_own_still_starts_and_ends_the_bar(self):
         wired = self.open()
         self.events.clear()

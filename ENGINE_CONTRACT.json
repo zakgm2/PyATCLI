@@ -48,6 +48,11 @@
           "name": "stem",
           "required": false,
           "default": null
+        },
+        {
+          "name": "only",
+          "required": false,
+          "default": null
         }
       ],
       "result": [
@@ -170,6 +175,28 @@
       "result": [
         "signal",
         "label",
+        "result"
+      ]
+    },
+    "compute.trace": {
+      "summary": "the normalized signal of a recording as it opens (saved splices applied), to pick a stretch of it on",
+      "parameters": [
+        {
+          "name": "recording",
+          "required": true,
+          "default": null
+        },
+        {
+          "name": "load",
+          "required": false,
+          "default": null
+        }
+      ],
+      "result": [
+        "signal",
+        "label",
+        "splices",
+        "pipeline",
         "result"
       ]
     },
@@ -450,16 +477,26 @@
       ]
     },
     "group.setup": {
-      "summary": "set up a group analysis as the wizard does: find the recordings, list their markers, check the design, write the settings",
+      "summary": "set up a group analysis as the wizard does: find the recordings (or take them from a design: subjects, factors, sessions), list their markers, check the design, write the settings",
       "parameters": [
         {
-          "name": "folders",
+          "name": "name",
           "required": true,
           "default": null
         },
         {
-          "name": "name",
-          "required": true,
+          "name": "folders",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "design",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "write_design",
+          "required": false,
           "default": null
         },
         {
@@ -562,6 +599,16 @@
           "name": "run",
           "required": false,
           "default": false
+        },
+        {
+          "name": "compare",
+          "required": false,
+          "default": null
+        },
+        {
+          "name": "time_tests",
+          "required": false,
+          "default": null
         }
       ],
       "result": []
@@ -1421,6 +1468,69 @@
           "required": false,
           "default": null,
           "choices": []
+        },
+        {
+          "name": "time_cluster",
+          "type": "bool",
+          "required": false,
+          "default": false,
+          "choices": []
+        },
+        {
+          "name": "time_bootstrap",
+          "type": "bool",
+          "required": false,
+          "default": false,
+          "choices": []
+        },
+        {
+          "name": "time_alpha",
+          "type": "float",
+          "required": false,
+          "default": 0.05,
+          "choices": []
+        },
+        {
+          "name": "time_cluster_p",
+          "type": "float",
+          "required": false,
+          "default": 0.05,
+          "choices": []
+        },
+        {
+          "name": "time_permutations",
+          "type": "int",
+          "required": false,
+          "default": 10000,
+          "choices": []
+        },
+        {
+          "name": "time_resamples",
+          "type": "int",
+          "required": false,
+          "default": 5000,
+          "choices": []
+        },
+        {
+          "name": "time_consecutive_s",
+          "type": "float",
+          "required": false,
+          "default": null,
+          "choices": []
+        },
+        {
+          "name": "time_seed",
+          "type": "int",
+          "required": false,
+          "default": 0,
+          "choices": []
+        },
+        {
+          "name": "events",
+          "type": "strs",
+          "required": false,
+          "default": null,
+          "choices": []
         }
       ],
       "tables": {
@@ -1458,11 +1568,36 @@
           "Trial",
           "Trial Event Time (s)",
           "Checked"
+        ],
+        "time_tests": [
+          "procedure",
+          "unit_kind",
+          "n",
+          "n_arrangements",
+          "p_smallest",
+          "n_periods",
+          "periods"
+        ],
+        "time_clusters": [
+          "start_s",
+          "end_s",
+          "sign",
+          "mass",
+          "p",
+          "significant"
+        ],
+        "time_band": [
+          "time_from_event_s",
+          "mean",
+          "lower",
+          "upper",
+          "excludes_zero",
+          "sustained"
         ]
       }
     },
     "event_compare": {
-      "summary": "overlay the average Z-score of several events: each one's mean/SEM trace, and its peak, latency, AUC and time bins side by side",
+      "summary": "overlay the average Z-score of several events (or single occurrences): each one's trace, peak, latency, AUC and time bins side by side",
       "parameters": [
         {
           "name": "events",
@@ -1473,6 +1608,13 @@
         },
         {
           "name": "event_groups",
+          "type": "groups",
+          "required": false,
+          "default": null,
+          "choices": []
+        },
+        {
+          "name": "single_times",
           "type": "groups",
           "required": false,
           "default": null,
@@ -1713,6 +1855,13 @@
           "required": false,
           "default": null,
           "choices": []
+        },
+        {
+          "name": "ratios",
+          "type": "bool",
+          "required": false,
+          "default": false,
+          "choices": []
         }
       ],
       "tables": {
@@ -1740,6 +1889,14 @@
         ],
         "subject_means": [
           "subject",
+          "marker",
+          "measure",
+          "n",
+          "mean"
+        ],
+        "session_means": [
+          "subject",
+          "session",
           "marker",
           "measure",
           "n",
@@ -1824,11 +1981,139 @@
           "n_trials",
           "time",
           "value"
+        ],
+        "comparisons_within": [
+          "factor",
+          "stratum",
+          "subject",
+          "marker",
+          "measure",
+          "level_a",
+          "level_b",
+          "n_a",
+          "n_b",
+          "mean_a",
+          "mean_b",
+          "difference",
+          "p",
+          "p_adjusted",
+          "significant",
+          "p_smallest"
+        ],
+        "comparisons_across": [
+          "factor",
+          "stratum",
+          "marker",
+          "measure",
+          "level_a",
+          "level_b",
+          "n_subjects",
+          "mean_a",
+          "mean_b",
+          "difference",
+          "p_t",
+          "p_permutation",
+          "p_smallest",
+          "p_model"
+        ],
+        "anova": [
+          "factor",
+          "stratum",
+          "measure",
+          "effect",
+          "n_subjects",
+          "df_effect",
+          "df_error",
+          "F",
+          "p",
+          "p_gg"
+        ],
+        "session_trends": [
+          "subject",
+          "marker",
+          "measure",
+          "n",
+          "slope",
+          "p",
+          "test"
+        ],
+        "session_pairs": [
+          "marker",
+          "measure",
+          "session_a",
+          "session_b",
+          "n_subjects",
+          "difference",
+          "p",
+          "p_adjusted",
+          "significant"
+        ],
+        "session_traces": [
+          "subject",
+          "session",
+          "marker",
+          "n_trials",
+          "time",
+          "value"
+        ],
+        "comparison_traces": [
+          "factor",
+          "stratum",
+          "subject",
+          "marker",
+          "level",
+          "n",
+          "time",
+          "value",
+          "sem"
+        ],
+        "time_tests": [
+          "against",
+          "stratum",
+          "subject",
+          "marker",
+          "level_a",
+          "level_b",
+          "procedure",
+          "unit_kind",
+          "n_a",
+          "n_b",
+          "p_smallest",
+          "n_periods",
+          "periods"
+        ],
+        "time_clusters": [
+          "against",
+          "stratum",
+          "subject",
+          "marker",
+          "level_a",
+          "level_b",
+          "unit_kind",
+          "start_s",
+          "end_s",
+          "sign",
+          "mass",
+          "p",
+          "significant"
+        ],
+        "time_bands": [
+          "subject",
+          "marker",
+          "unit_kind",
+          "n",
+          "time",
+          "mean",
+          "lower",
+          "upper",
+          "excludes_zero",
+          "sustained"
         ]
       },
       "files": {
         "trials": "trials_long.csv",
         "subject_means": "subject_means.csv",
+        "session_means": "session_means.csv",
         "descriptives": "descriptives.csv",
         "models": "models.csv",
         "fixed_effects": "model_fixed_effects.csv",
@@ -1838,6 +2123,16 @@
         "pairwise": "posthoc_pairwise_comparisons.csv",
         "diagnostics": "model_residuals.csv",
         "random_effects": "model_random_effects.csv",
+        "comparisons_within": "comparisons_within_animals.csv",
+        "comparisons_across": "comparisons_across_animals.csv",
+        "anova": "repeated_measures_anova.csv",
+        "session_trends": "session_trends.csv",
+        "session_pairs": "session_pairs.csv",
+        "session_traces": "session_traces.csv",
+        "comparison_traces": "comparison_traces.csv",
+        "time_tests": "time_tests.csv",
+        "time_clusters": "time_clusters.csv",
+        "time_bands": "time_bands.csv",
         "mean_traces": "mean_traces.csv",
         "settings": "analysis_settings.json",
         "report": "analysis_report.txt",

@@ -36,7 +36,7 @@ def require_exists(path):
 
 def open_recording(ctx, recording, load=None, progress=None):
     """({"cache", "original_cache", "splices", "warnings"}, path) for the recording a request names: a path (the file as it is on disk now,
-    opened fresh) or a reference {"id", "splices"?, "markers"?, "signal_labels"?, ...} to a recording the engine has open (engine/store.py).
+    opened fresh) or a reference {"id", "splices"?, "markers"?, "signal_labels"?, "pipeline"?, ...} to a recording the engine has open (engine/store.py).
     `progress` is where opening reports, if not the request's own."""
     if isinstance(recording, dict):
         if "id" not in recording:
