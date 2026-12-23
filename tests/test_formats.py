@@ -1,4 +1,8 @@
-"""The format registry (sources/formats.py), step 1: it recognises exactly what dataset.detect_format and detect_format_file recognise."""
+"""The format registry (sources/formats.py): it recognises exactly what the detection code that came before it recognised.
+
+`legacy_detect_format` and `legacy_detect_format_file` below are frozen copies of dataset.detect_format and detect_format_file as they were before
+they were made to read the registry (as tests/legacy_pipeline.py is for the pipeline). Both the registry and the functions in dataset.py are
+compared with them."""
 
 import os
 import tempfile
@@ -9,6 +13,38 @@ from PyATCLI.sources.dataset import DataFormat, detect_format, detect_format_fil
 
 OXYSOFT_TEXT = "Header line\nDatafile sample rate:\t10\nmore\n"
 NAMES = {DataFormat.TDT: "TDT", DataFormat.OXYSOFT: "Oxysoft", DataFormat.UNKNOWN: None}
+
+_TDT_EXTENSIONS = {'.tbk', '.tdx', '.tev', '.tsq', '.sev'}
+_OXYSOFT_HEADER_MARKER = 'Datafile sample rate'
+
+
+def legacy_detect_format(folder_path):
+    entries = os.listdir(folder_path)
+    extensions = {os.path.splitext(e)[1].lower() for e in entries}
+    if extensions & _TDT_EXTENSIONS:
+        return DataFormat.TDT
+    for fname in [e for e in entries if e.lower().endswith('.txt')]:
+        try:
+            with open(os.path.join(folder_path, fname), 'r', encoding='utf-8', errors='replace') as fh:
+                for _ in range(30):
+                    if _OXYSOFT_HEADER_MARKER in fh.readline():
+                        return DataFormat.OXYSOFT
+        except OSError:
+            continue
+    return DataFormat.UNKNOWN
+
+
+def legacy_detect_format_file(file_path):
+    if not file_path.lower().endswith('.txt'):
+        return DataFormat.UNKNOWN
+    try:
+        with open(file_path, 'r', encoding='utf-8', errors='replace') as fh:
+            for _ in range(30):
+                if _OXYSOFT_HEADER_MARKER in fh.readline():
+                    return DataFormat.OXYSOFT
+    except OSError:
+        pass
+    return DataFormat.UNKNOWN
 
 
 def _write(folder, name, text=""):
@@ -44,7 +80,9 @@ class FormatRegistryParity(unittest.TestCase):
         }
         for label, folder in cases.items():
             with self.subTest(label):
-                self.assertEqual(formats.detect_folder_format(folder), NAMES[detect_format(folder)])
+                expected = legacy_detect_format(folder)
+                self.assertEqual(formats.detect_folder_format(folder), NAMES[expected])
+                self.assertIs(detect_format(folder), expected)
 
     def test_the_expected_answers(self):
         # the parity above would also pass if both sides were wrong the same way: pin the answers that matter
@@ -65,7 +103,9 @@ class FormatRegistryParity(unittest.TestCase):
         }
         for label, path in cases.items():
             with self.subTest(label):
-                self.assertEqual(formats.detect_file_format(path), NAMES[detect_format_file(path)])
+                expected = legacy_detect_format_file(path)
+                self.assertEqual(formats.detect_file_format(path), NAMES[expected])
+                self.assertIs(detect_format_file(path), expected)
         self.assertEqual(formats.detect_file_format(cases["oxysoft"]), "Oxysoft")
 
     def test_detection_order_and_wire_kinds(self):

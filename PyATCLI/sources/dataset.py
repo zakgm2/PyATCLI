@@ -8,7 +8,6 @@ concerns either — folder/file selection is a caller responsibility.
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Optional
@@ -16,6 +15,7 @@ from typing import Optional
 import numpy as np
 
 from ..numeric import as_float64
+from . import formats
 
 
 # ---------------------------------------------------------------------------
@@ -59,38 +59,23 @@ class Dataset:
 # ---------------------------------------------------------------------------
 
 class DataFormat(Enum):
+    """The formats the library has always named. Kept so existing scripts and tests keep working; the formats themselves are declared in
+    formats.py, and a format added there is reached through `formats.detect_folder_format` / `detect_file_format` (it has no member here)."""
     TDT     = auto()
     OXYSOFT = auto()
     UNKNOWN = auto()
 
 
-_TDT_EXTENSIONS        = {'.tbk', '.tdx', '.tev', '.tsq', '.sev'}
-_OXYSOFT_HEADER_MARKER = 'Datafile sample rate'
+# the registry's names (formats.py) for the members that stand for a format
+_ENUM_OF_NAME = {"TDT": DataFormat.TDT, "Oxysoft": DataFormat.OXYSOFT}
 
 
 def detect_format(folder_path: str) -> DataFormat:
     """
     Inspect the contents of *folder_path* and return the matching DataFormat.
-    Priority: TDT first (proprietary extensions), then Oxysoft (.txt marker).
+    The formats are tried in the order formats.py gives them: TDT first (proprietary extensions), then Oxysoft (.txt marker).
     """
-    entries    = os.listdir(folder_path)
-    extensions = {os.path.splitext(e)[1].lower() for e in entries}
-
-    if extensions & _TDT_EXTENSIONS:
-        return DataFormat.TDT
-
-    txt_files = [e for e in entries if e.lower().endswith('.txt')]
-    for fname in txt_files:
-        fpath = os.path.join(folder_path, fname)
-        try:
-            with open(fpath, 'r', encoding='utf-8', errors='replace') as fh:
-                for _ in range(30):
-                    if _OXYSOFT_HEADER_MARKER in fh.readline():
-                        return DataFormat.OXYSOFT
-        except OSError:
-            continue
-
-    return DataFormat.UNKNOWN
+    return _ENUM_OF_NAME.get(formats.detect_folder_format(folder_path), DataFormat.UNKNOWN)
 
 
 def detect_format_file(file_path: str) -> DataFormat:
@@ -98,13 +83,4 @@ def detect_format_file(file_path: str) -> DataFormat:
     Detect the format of a single file (as opposed to a folder).
     Currently supports Oxysoft .txt exports.
     """
-    if not file_path.lower().endswith('.txt'):
-        return DataFormat.UNKNOWN
-    try:
-        with open(file_path, 'r', encoding='utf-8', errors='replace') as fh:
-            for _ in range(30):
-                if _OXYSOFT_HEADER_MARKER in fh.readline():
-                    return DataFormat.OXYSOFT
-    except OSError:
-        pass
-    return DataFormat.UNKNOWN
+    return _ENUM_OF_NAME.get(formats.detect_file_format(file_path), DataFormat.UNKNOWN)
