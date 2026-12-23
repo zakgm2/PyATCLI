@@ -66,8 +66,9 @@ class DataFormat(Enum):
     UNKNOWN = auto()
 
 
-# the registry's names (formats.py) for the members that stand for a format
-_ENUM_OF_NAME = {"TDT": DataFormat.TDT, "Oxysoft": DataFormat.OXYSOFT}
+# the registry's names (formats.py) and the members that stand for them: the one place the two are tied together
+ENUM_OF_NAME = {"TDT": DataFormat.TDT, "Oxysoft": DataFormat.OXYSOFT}
+NAME_OF_ENUM = {member: name for name, member in ENUM_OF_NAME.items()}
 
 
 def detect_format(folder_path: str) -> DataFormat:
@@ -75,7 +76,7 @@ def detect_format(folder_path: str) -> DataFormat:
     Inspect the contents of *folder_path* and return the matching DataFormat.
     The formats are tried in the order formats.py gives them: TDT first (proprietary extensions), then Oxysoft (.txt marker).
     """
-    return _ENUM_OF_NAME.get(formats.detect_folder_format(folder_path), DataFormat.UNKNOWN)
+    return ENUM_OF_NAME.get(formats.detect_folder_format(folder_path), DataFormat.UNKNOWN)
 
 
 def detect_format_file(file_path: str) -> DataFormat:
@@ -83,4 +84,4 @@ def detect_format_file(file_path: str) -> DataFormat:
     Detect the format of a single file (as opposed to a folder).
     Currently supports Oxysoft .txt exports.
     """
-    return _ENUM_OF_NAME.get(formats.detect_file_format(file_path), DataFormat.UNKNOWN)
+    return ENUM_OF_NAME.get(formats.detect_file_format(file_path), DataFormat.UNKNOWN)

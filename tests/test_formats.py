@@ -138,6 +138,7 @@ class LoadingThroughTheRegistry(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
+        self.tmp_name = self._tmp.name
         before = dict(formats.FORMATS)
         self.addCleanup(lambda: (formats.FORMATS.clear(), formats.FORMATS.update(before)))
 
@@ -179,6 +180,20 @@ class LoadingThroughTheRegistry(unittest.TestCase):
         path = _write(self._tmp.name, "x.fake")
         self.assertEqual(load_dataset_file(path).source_format, "Fake")
         self.assertEqual(seen["file"], path)
+
+    def test_a_format_declared_later_has_no_enum_member_but_loads_by_path_or_name(self):
+        """DataFormat is frozen at TDT, OXYSOFT and UNKNOWN: the old two-step use (detect_format, then load_dataset with it) cannot reach a new
+        format, and says so by refusing; load_dataset(path) and load_dataset(path, "Name") do."""
+        formats.register_format("Fake", "fake", 5, lambda p: os.path.exists(os.path.join(p, "fake.marker")),
+                                lambda path, name, progress=None, **o: Dataset(source_format="Fake", folder_path=path, folder_name=name))
+        folder = os.path.join(self.tmp_name, "rec")
+        os.mkdir(folder)
+        _write(folder, "fake.marker")
+        self.assertIs(detect_format(folder), DataFormat.UNKNOWN)
+        with self.assertRaisesRegex(ValueError, "Could not identify a supported data format in"):
+            load_dataset(folder, detect_format(folder))
+        self.assertEqual(load_dataset(folder).source_format, "Fake")
+        self.assertEqual(load_dataset(folder, "Fake").source_format, "Fake")
 
     def test_an_oxysoft_folder_loads_without_the_tdt_option(self):
         """regression_method is TDT's; an Oxysoft load given it (as load_dataset always passed it) must not choke."""

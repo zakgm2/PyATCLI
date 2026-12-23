@@ -27,14 +27,14 @@ import numpy as np
 
 from . import processing_TDT, processing_oxysoft
 from . import formats
-from .dataset import Dataset, DataFormat
+from .dataset import Dataset, DataFormat, NAME_OF_ENUM
 
 
 def _format_name(fmt) -> Optional[str]:
     """The registry's name (formats.py) for what a caller passed as *fmt*: a DataFormat member, or the name itself ("TDT", "Oxysoft", or a
     format declared later). None for DataFormat.UNKNOWN."""
     if isinstance(fmt, DataFormat):
-        return {DataFormat.TDT: "TDT", DataFormat.OXYSOFT: "Oxysoft"}.get(fmt)
+        return NAME_OF_ENUM.get(fmt)
     return formats.get(fmt).name
 
 
