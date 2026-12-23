@@ -10,7 +10,7 @@ instead of doing them on its own thread.
 
 import os
 
-from ..sources.dataset import DataFormat, detect_format, detect_format_file
+from ..sources import formats
 from ..sources.pt2 import load_pt2
 from ..sources.processing_TDT import validate_tdt_folder
 from ..recording import find_tdt_recordings
@@ -29,9 +29,12 @@ def inspect(ctx, *, path, search=True):
         if valid:
             return {"path": path, "kind": "tdt", "valid": True, "message": None, "recordings": [path]}
         found = find_tdt_recordings(path) if search else []
-        kind = "oxysoft" if detect_format(path) == DataFormat.OXYSOFT else "folder"
+        # a TDT block was validated above (a folder that only looks like one stays "folder"); any other registered format names its own kind
+        owner = formats.detect_folder_format(path)
+        kind = formats.get(owner).wire_kind if owner not in (None, "TDT") else "folder"
         return {"path": path, "kind": kind, "valid": False, "message": message, "recordings": found}
-    kind = "oxysoft" if detect_format_file(path) == DataFormat.OXYSOFT else "table"
+    owner = formats.detect_file_format(path)
+    kind = formats.get(owner).wire_kind if owner else "table"
     return {"path": path, "kind": kind, "valid": True, "message": None, "recordings": []}
 
 

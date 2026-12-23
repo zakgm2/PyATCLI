@@ -144,6 +144,32 @@ class TestInspectingPaths(SessionCase):
         self.assertEqual(self.call("files.inspect", {"path": oxy})["kind"], "oxysoft")
         self.assertEqual(self.call("files.inspect", {"path": csv})["kind"], "table")
 
+    def test_a_folder_holding_an_oxysoft_export_is_told_from_one_that_only_looks_like_tdt(self):
+        from tests.test_cli import write_oxysoft
+        oxy = os.path.join(self.tmp, "oxy")
+        os.makedirs(oxy)
+        write_oxysoft(os.path.join(oxy, "s.txt"))
+        self.assertEqual(self.call("files.inspect", {"path": oxy})["kind"], "oxysoft")
+        lookalike = os.path.join(self.tmp, "lookalike")          # TDT's file names, but not a block the reader accepts
+        os.makedirs(lookalike)
+        open(os.path.join(lookalike, "x.tev"), "wb").close()
+        answer = self.call("files.inspect", {"path": lookalike})
+        self.assertEqual((answer["kind"], answer["valid"]), ("folder", False))
+
+    def test_a_format_declared_in_the_registry_names_its_own_kind(self):
+        from PyATCLI.sources import formats
+        before = dict(formats.FORMATS)
+        self.addCleanup(lambda: (formats.FORMATS.clear(), formats.FORMATS.update(before)))
+        formats.register_format("Fake", "fake", 5, lambda p: os.path.exists(os.path.join(p, "fake.marker")), lambda *a, **k: None,
+                                lambda p: p.endswith(".fake"), lambda *a, **k: None)
+        folder = os.path.join(self.tmp, "fakefolder")
+        os.makedirs(folder)
+        open(os.path.join(folder, "fake.marker"), "w").close()
+        single = os.path.join(self.tmp, "one.fake")
+        open(single, "w").close()
+        self.assertEqual(self.call("files.inspect", {"path": folder})["kind"], "fake")
+        self.assertEqual(self.call("files.inspect", {"path": single})["kind"], "fake")
+
     def test_a_path_that_is_not_there_says_so(self):
         from PyATCLI.ops import OpError
         with self.assertRaises(OpError) as caught:

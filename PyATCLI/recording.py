@@ -588,7 +588,7 @@ def load_recording(path, regression_method="ols", use_saved=True, table=None, x_
     column). `regression_method` matters for TDT only. `pipeline` is {option name: value} for the pipeline's options (pipeline.py), on
     top of what is saved for the recording: the processing options matter for TDT only, the smoothing and the z-score baseline to every
     source's analyses. Raises ValueError with what is wrong if the path is not a recording it can open."""
-    from .sources.dataset import DataFormat, detect_format_file
+    from .sources import formats
     from .sources.load import load_dataset_file
     from .sources.tables import load_any_file
 
@@ -596,7 +596,7 @@ def load_recording(path, regression_method="ols", use_saved=True, table=None, x_
         return load_tdt_recording(path, regression_method=regression_method, use_saved=use_saved, progress=progress, pipeline=pipeline)
     if not os.path.isfile(path):
         raise ValueError(f"{path} does not exist")
-    if detect_format_file(path) == DataFormat.OXYSOFT:
+    if formats.detect_file_format(path) == "Oxysoft":           # the cache a format needs is still built here (a later step)
         cache = make_oxysoft_cache(path, load_dataset_file(path, progress=progress))
     else:
         tables = load_any_file(path, progress=progress)
